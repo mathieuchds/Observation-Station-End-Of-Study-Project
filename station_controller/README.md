@@ -63,12 +63,12 @@ cd ~
 python3 -m station_controller.motor_test --speed 30
 ```
 
-`--speed` règle la progression des consignes de PAN et TILT en °/s et peut être omis pour tester ZOOM seul. ZOOM reçoit directement l’angle demandé par défaut. Ajouter `--zoom-speed` pour lui appliquer une rampe en °/s. Les rampes conservent les contrôles batterie.
+`--speed` fixe la vitesse cible de PAN mesurée au gyroscope et la vitesse de progression des consignes de TILT, en °/s. ZOOM reçoit directement l’angle demandé par défaut. Ajouter `--zoom-speed` pour lui appliquer une rampe en °/s. La batterie reste surveillée pendant les déplacements.
 
 | Saisie suivie d’Entrée | Mouvement |
 | --- | --- |
 | `0 45` | ZOOM à 45°, ou à l’angle absolu saisi |
-| `1` | PAN entre 0° et 90°, avec estimation par le gyroscope |
+| `1 50` | PAN à +50° par rapport au repère, avec des cibles de −360° à +360° |
 | `2` | TILT entre 0° et 20° mécaniques (consignes servo 90° et 110°) |
 
 Les déplacements sont autorisés après un contrôle batterie normal. La mesure continue toutes les 5 secondes par défaut, y compris pendant un déplacement de PAN. `Ctrl+C` ou `Ctrl+D` arrête le test et désactive les PWM.

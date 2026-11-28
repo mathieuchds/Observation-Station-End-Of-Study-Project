@@ -2,6 +2,7 @@
 __main__.py
 servo.py
 pan.py
+pan_timed_test.py
 mpu6050_test.py
 zoom_test.py
 requirements.txt

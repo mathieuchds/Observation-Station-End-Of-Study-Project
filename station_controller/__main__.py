@@ -24,6 +24,7 @@ def main(*, motor_test: bool = False) -> int:
                         help="adresse individuelle du PCA9685 (défaut 0x40)")
     parser.add_argument("--gyro-address", type=lambda value: int(value, 0), default=0x68,
                         help="adresse du MPU6050 (défaut 0x68)")
+    parser.add_argument("--pan-neutral-us", type=int, help="impulsion neutre de PAN en µs (défaut 1500)")
     if not motor_test:
         positioning = parser.add_mutually_exclusive_group()
         positioning.add_argument("--center-tilt", action="store_true", help="maintenir TILT à 90° pour le montage")
@@ -33,14 +34,15 @@ def main(*, motor_test: bool = False) -> int:
     else:
         parser.set_defaults(center_tilt=False, init_zoom=False, initial_positions=False)
         parser.add_argument("--speed", type=float,
-                            help="vitesse en °/s pour les essais PAN et TILT")
+                            help="vitesse cible de PAN et vitesse de progression de TILT, en °/s")
     args = parser.parse_args()
     if args.pca_address == ADS1115_ADDRESS:
         parser.error(f"L’adresse {ADS1115_ADDRESS:#04x} est utilisée par l’ADS1115.")
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, interrupt)
     try:
-        with ServoController(address=args.pca_address, gyro_address=args.gyro_address) as controller:
+        with ServoController(address=args.pca_address, gyro_address=args.gyro_address,
+                             pan_neutral_us=args.pan_neutral_us) as controller:
             return run_station(controller, sys.stdin.fileno(), interval=args.interval,
                                motor_test=motor_test,
                                motor_speed=args.speed,

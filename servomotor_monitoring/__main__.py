@@ -17,6 +17,7 @@ def main() -> int:
                         help="adresse I²C individuelle (défaut 0x40)")
     parser.add_argument("--gyro-address", type=lambda value: int(value, 0), default=0x68,
                         help="adresse I²C du MPU6050 (défaut 0x68)")
+    parser.add_argument("--pan-neutral-us", type=int, help="impulsion neutre de PAN en µs (défaut 1500)")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="vérifier la réponse I²C sans modifier les sorties")
     check.add_argument("--addresses", action="store_true", help="afficher les adresses de groupe du PCA9685")
@@ -33,10 +34,14 @@ def main() -> int:
     position.add_argument("--duration", type=float, default=1.0, help="maintien de ZOOM/TILT en secondes (défaut 1)")
     stop = commands.add_parser("stop", help="couper le PWM d'un servo")
     stop.add_argument("servo", choices=[servo.name for servo in Servo])
-    commands.add_parser("pan-reference", help="enregistrer 0° une fois PAN placé au repère et immobile")
+    reference = commands.add_parser("pan-reference", help="enregistrer l’angle actuel de PAN immobile")
+    reference.add_argument("angle", nargs="?", type=float, default=0.0,
+                           help=f"angle signé par rapport au repère, entre ±{PAN_LIMIT_DEG:g}° (défaut 0)")
     commands.add_parser("pan-position", help="afficher la position signée enregistrée de PAN")
     args = parser.parse_args()
 
+    if args.command == "pan-reference" and (not isfinite(args.angle) or abs(args.angle) > PAN_LIMIT_DEG):
+        reference.error(f"L’angle de PAN doit être dans la plage ±{PAN_LIMIT_DEG:g}°.")
     if args.command in {"move", "position"}:
         if not isfinite(args.duration) or args.duration <= 0:
             parser.error("La durée doit être finie et strictement positive.")
@@ -47,7 +52,8 @@ def main() -> int:
         signal.signal(signal.SIGTERM, interrupt)
 
     try:
-        with ServoController(bus=args.bus, address=args.address, gyro_address=args.gyro_address) as controller:
+        with ServoController(bus=args.bus, address=args.address, gyro_address=args.gyro_address,
+                             pan_neutral_us=args.pan_neutral_us) as controller:
             if args.command == "check":
                 mode, prescale = controller.check()
                 print(f"Réponse I²C sur /dev/i2c-{args.bus} à 0x{args.address:02x} "
@@ -73,8 +79,8 @@ def main() -> int:
                     print(f"{result.name} — PAN ≈ {Servo.PAN.angle:.1f}°")
                     return 0 if result is PanResult.TERMINE else 2
             elif args.command == "pan-reference":
-                controller.reference_pan()
-                print("Référence PAN enregistrée à 0°.")
+                controller.reference_pan(args.angle)
+                print(f"Position PAN enregistrée à {args.angle:g}°.")
             elif args.command == "pan-position":
                 print(f"Position PAN enregistrée ≈ {controller.pan_position():+.1f}°")
             else:

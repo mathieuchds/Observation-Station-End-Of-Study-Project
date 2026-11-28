@@ -52,11 +52,11 @@ Laisser le palonnier et la tringlerie démontés avant de lancer la commande.
 python3 -m station_controller --center-tilt
 ```
 
-La commande amorce l’ADS1115 puis vérifie la batterie avec une nouvelle conversion. Elle maintient uniquement TILT à 90° et affiche la largeur d’impulsion relue sur le canal marqué `12` (environ 1 500 µs). Monter le palonnier dans l’orientation neutre à cette position. `Ctrl+C` ou `Ctrl+D` désactive les PWM.
+La commande amorce l’ADS1115 puis vérifie la batterie avec une nouvelle conversion. Elle maintient uniquement TILT à sa consigne de montage de 90° et affiche la largeur estimée sur le canal marqué `12`. Monter le palonnier dans l’orientation neutre à cette position. `Ctrl+C` ou `Ctrl+D` désactive les PWM.
 
-Si les registres indiquent environ 1 500 µs et que TILT reste immobile, vérifier la tension au multimètre entre `V+` et `GND` sur le connecteur marqué `12`. Utiliser la tension nominale du servo, avec une masse commune. Vérifier également que `OE` est au niveau bas et que le fil de signal est sur `PWM/S`. La réponse I²C confirme l’alimentation logique du PCA9685. L’alimentation moteur arrive par `V+`. [Brochage PCA9685](https://learn.adafruit.com/16-channel-pwm-servo-driver/pinouts)
+Si une impulsion est programmée et que TILT reste immobile, vérifier la tension au multimètre entre `V+` et `GND` sur le connecteur marqué `12`. Utiliser la tension nominale du servo, avec une masse commune. Vérifier également que `OE` est au niveau bas et que le fil de signal est sur `PWM/S`. La réponse I²C confirme l’alimentation logique du PCA9685. L’alimentation moteur arrive par `V+`. [Brochage PCA9685](https://learn.adafruit.com/16-channel-pwm-servo-driver/pinouts)
 
-Si le PWM est absent à l’oscilloscope, mesurer entre `PWM/S` et `GND` du connecteur marqué `12` pendant le centrage, en laissant la commande ouverte. Le programme remet le bit `FULL_OFF` du registre `0x3D` à l’arrêt. À 90°, le programme doit relire environ 1 498 µs et l’oscilloscope doit montrer une période d’environ 20 ms. [Registres et sorties PCA9685](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf)
+Si le PWM est absent à l’oscilloscope, mesurer entre `PWM/S` et `GND` du connecteur marqué `12` pendant le centrage, en laissant la commande ouverte. Le programme remet le bit `FULL_OFF` du registre `0x39` à l’arrêt. Sur cette carte, la consigne de montage correspond à environ 1 292 µs, pour une période estimée à 17,24 ms. [Registres et sorties PCA9685](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf)
 
 ## Initialiser ZOOM seul
 
@@ -75,19 +75,32 @@ python3 -m servomotor_monitoring pan-reference
 python3 -m station_controller.motor_test --speed 30
 ```
 
-`--speed` règle les consignes de PAN et TILT en degrés par seconde. PAN avance par segments de 10° maximum contrôlés au gyroscope, avec des phases de mesure et d’arrêt entre les segments. TILT avance par pas de 2° maximum. Pour tester ZOOM seul, lancer `python3 -m station_controller.motor_test`. Par défaut, ZOOM reçoit directement la consigne et se déplace à sa vitesse native. Ajouter `--zoom-speed 30` pour limiter la progression de ses consignes en °/s.
+`--speed` fixe la vitesse cible de PAN en degrés par seconde. PAN démarre à 20 % puis ajuste progressivement la largeur d’impulsion dans la même plage que le test temporisé. Si le gyroscope détecte un sens opposé ou si le départ ne se confirme pas, le diagnostic indique la dernière impulsion relue sur le PCA9685. La vitesse atteignable dépend du montage et de la distance à parcourir. Pour TILT, `--speed` règle la progression des consignes par pas de 2° maximum. ZOOM reçoit directement son angle par défaut. Ajouter `--zoom-speed 30` pour limiter la progression de ses consignes en °/s.
 
 Si le MPU6050 répond à `0x69`, utiliser `python3 -m servomotor_monitoring --gyro-address 0x69 pan-reference` puis `python3 -m station_controller.motor_test --speed 30 --gyro-address 0x69`.
 
-Le référencement enregistre l’angle 0° dans `~/.local/state/servomotor_monitoring/pan-1-40.json`. Le programme actualise ensuite l’angle estimé à chaque mouvement surveillé. Si PAN a bougé manuellement ou si son suivi a été interrompu pendant un mouvement, replacer PAN physiquement au repère et relancer le référencement.
+Si le neutre PAN a été mesuré à une autre largeur que 1 500 µs, passer `--pan-neutral-us` au lancement du test ou de l’automate. Par exemple, pour un neutre mesuré à 1 505 µs, utiliser `python3 -m station_controller.motor_test --speed 40 --pan-neutral-us 1505`. Le test d’immobilité avant le départ garde la limite de sécurité active.
+
+Le référencement enregistre l’angle dans `~/.local/state/servomotor_monitoring/pan-1-40.json`. Avec PAN immobile, `pan-reference` enregistre 0°. Si PAN est ailleurs et que son angle signé par rapport au zéro mécanique est connu, passer cet angle explicitement, par exemple `python3 -m servomotor_monitoring pan-reference -25`. Le programme actualise l’angle estimé à chaque mouvement surveillé. En cas de perte de position, vérifier l’angle réel avant de le renseigner, en tenant compte des tours complets et du passage des câbles.
 
 | Saisie suivie d’Entrée | Action |
 | --- | --- |
 | `0 45` | ZOOM à 45°. Remplacer 45 par l’angle absolu voulu entre 0° et 180°. |
-| `1` | PAN entre 0° et 90° |
+| `1 50` | PAN à +50° par rapport au repère. Depuis zéro, un angle positif tourne dans le sens horaire et un angle négatif dans le sens antihoraire. La plage est de −360° à +360°. |
 | `2` | TILT entre 0° et 20° mécaniques (consignes servo 90° et 110°) |
 
 `Ctrl+C` ou `Ctrl+D` arrête le test et désactive les PWM. L’automate v1 accepte aussi `0 <angle>` pour ZOOM via `python3 -m station_controller`.
+
+## Tester la rotation de PAN pendant une durée donnée
+
+```bash
+python3 -m servomotor_monitoring.pan_timed_test 0 0.5 20
+python3 -m servomotor_monitoring.pan_timed_test 1 0.5 20
+```
+
+Les arguments sont le sens (0 antihoraire, 1 horaire), la durée en secondes et la consigne de vitesse en pourcentage. Ce test de banc coupe le PWM à la fin de la durée ou à `Ctrl+C`. Il fonctionne sans gyroscope, sans référencement et sans aucune limite d’angle. Pour reprendre les commandes d’angle après un mouvement temporisé, utiliser `pan-reference` avec la position réelle de PAN. La surveillance batterie est gérée par l’automate.
+
+Pour mesurer les impulsions, débrancher le servo PAN et relier l’oscilloscope aux broches `PWM/S` et `GND` du canal 1. Les deux commandes à 20 % doivent donner environ 1 599 µs et 1 401 µs. Pour mesurer le neutre, lancer `python3 -m servomotor_monitoring.pan_timed_test 0 0.5 0 --neutral` et attendre environ 1 498 µs. La période estimée est de 17,24 ms. Le programme affiche la largeur estimée à partir des registres et de l’horloge calibrée. L’oscilloscope donne la largeur réellement reçue sur le fil.
 
 ## Revenir aux positions initiales
 

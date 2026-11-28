@@ -1,6 +1,6 @@
 # Pilotage et suivi PWM des servomoteurs
 
-Le PCA9685 génère les impulsions à environ 50 Hz pour deux servos positionnels de 180° (`ZOOM` et `TILT`) et un servo 360° supposé à rotation continue (`PAN`). Le PCA9685 expose les valeurs programmées. Mesurer la position, la vitesse réelle ou le courant demande un capteur supplémentaire.
+Le PCA9685 génère les impulsions pour deux servos positionnels de 180° (`ZOOM` et `TILT`) et un servo à rotation continue (`PAN`). Le préscaler partagé `0x79` correspond à environ 58 Hz sur cette carte, d’après les mesures à l’oscilloscope. Le PCA9685 expose les valeurs programmées. Mesurer la position, la vitesse réelle ou le courant demande un capteur supplémentaire.
 
 | Raspberry Pi 5 | Broche physique | PCA9685 | Module MPU6050 |
 | --- | ---: | --- | --- |
@@ -35,7 +35,7 @@ servomotor_monitoring/.venv/bin/python -m pip install -r servomotor_monitoring/r
 servomotor_monitoring/.venv/bin/python -m servomotor_monitoring check
 ```
 
-L’adresse I²C par défaut est `0x40` avec les cavaliers d’adresse ouverts. Pour un autre bus ou une autre adresse, passer `--bus` et `--address` avant la commande, par exemple `python3 -m servomotor_monitoring --bus 1 --address 0x41 check`. Les commandes `check` et `status` laissent les sorties intactes. `status` affiche les impulsions programmées et calcule leur durée avec l’oscillateur nominal de 25 MHz. [Fiche technique NXP PCA9685](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf)
+L’adresse I²C par défaut est `0x40` avec les cavaliers d’adresse ouverts. Pour un autre bus ou une autre adresse, passer `--bus` et `--address` avant la commande, par exemple `python3 -m servomotor_monitoring --bus 1 --address 0x41 check`. Les commandes `check` et `status` laissent les sorties intactes. `status` affiche les impulsions estimées avec l’horloge mesurée de 28,99 MHz. [Fiche technique NXP PCA9685](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf)
 
 ## Commander un servo
 
@@ -70,9 +70,9 @@ with ServoController(bus=1, address=0x40) as controller:
 
 ## Limite PAN
 
-Fixer le MPU6050 sur la partie qui tourne avec PAN. L’axe `Z` du capteur doit être parallèle à l’axe mécanique. Ajuster `MPU6050.AXIS` et `MPU6050.CLOCKWISE_SIGN` dans `pan.py` selon le montage. Vérifier le signe à partir d’un mouvement court depuis le repère, loin des limites. Le capteur doit rester immobile avant chaque commande pendant l’estimation de son biais.
+Fixer le MPU6050 sur la partie qui tourne avec PAN. L’axe `Z` du capteur doit être parallèle à l’axe mécanique. La convention actuelle utilise `MPU6050.CLOCKWISE_SIGN = -1` dans `pan.py` et mappe le sens horaire vers les impulsions sous le neutre selon le montage observé. Après un changement d’axe ou de signe, relancer `pan-reference` avec l’angle réel. Vérifier le signe à partir d’un mouvement court, loin des limites. Le capteur doit rester immobile avant chaque commande pendant l’estimation de son biais.
 
-Placer physiquement PAN au repère où le câblage est détendu, puis enregistrer le zéro avec `pan-reference`. `pan-position` affiche la dernière position validée. Le programme ajoute la rotation horaire et soustrait la rotation antihoraire. Il borne la position estimée à ±360° par rapport au repère, avec une marge d’arrêt qui augmente avec la vitesse mesurée.
+Le zéro correspond au repère où le câblage est détendu. Avec PAN immobile, utiliser `pan-reference` au repère ou `pan-reference -25` si l’angle actuel connu est de 25° dans le sens antihoraire depuis ce même repère. La commande mémorise la position indiquée et ne commande aucun déplacement. `pan-position` affiche la dernière position validée. Le programme ajoute la rotation horaire et soustrait la rotation antihoraire. Il borne la position estimée à ±360° par rapport au repère, avec une marge d’arrêt qui augmente avec la vitesse mesurée. Le suivi laisse jusqu’à 1,5 s pour confirmer le démarrage d’un mouvement, dans la durée demandée, tout en surveillant la rotation.
 
 ```bash
 python3 -m servomotor_monitoring pan-reference
@@ -84,6 +84,12 @@ python3 -m servomotor_monitoring pan-position
 `set_angle(servo, angle)` est commun aux trois axes. `Servo.angle` contient le dernier angle commandé de ZOOM/TILT ou l’angle estimé et enregistré de PAN. `None` indique une position inconnue. Pour PAN, `set_angle` renvoie aussi `CIBLE_NON_ATTEINTE` si la tolérance de ±3° n’est pas atteinte après au plus trois tentatives. Si PAN s’arrête avant sa cible sans erreur, l’angle enregistré reste l’estimation mesurée.
 
 Le gyroscope estime le déplacement par intégration et accumule de la dérive. Un déplacement manuel ou hors tension exige un nouveau référencement. Valider la marge et l’arrêt sur le montage réel. Pour une limite matérielle stricte, prévoir une mesure absolue multi-tour ou des fins de course capables de couper le moteur indépendamment du programme.
+
+Pour terminer un déplacement surveillé, le programme applique le neutre `CALIBRATIONS[Servo.PAN].neutral_us` et vérifie l’immobilité au gyroscope avant de désactiver le PWM. Si PAN reste en mouvement au neutre, le programme coupe le PWM et invalide la position. Les cibles proches de ±360° peuvent entraîner un arrêt anticipé par la marge de sécurité.
+
+Pour le servo INJORA INJS035-360, la fiche indique un neutre de 1 500 µs, une bande morte de 4 µs et une fréquence de référence de 330 Hz. Les mesures 1 380, 1 208 et 1 292 µs avec le préscaler `0x79` ont donné une horloge proche de 28,99 MHz. Les commandes temporisées et par angle utilisent la même conversion des impulsions PAN et le même préscaler. Le réglage `--pan-neutral-us` permet d’utiliser le neutre mesuré sur le montage. Le gyroscope vérifie l’arrêt au neutre avant le départ. Chaque déplacement vers une cible démarre à 20 %. Avec `pan_speed_dps`, la consigne peut augmenter de cinq points au maximum toutes les 100 ms. Si le moteur reste immobile, cette augmentation peut commencer après 250 ms. Les impulsions restent dans la plage calibrée de 1 000 à 2 000 µs. Le gyroscope mesure le déplacement et la vitesse pour anticiper le retour au neutre. [Fiche INJORA](https://www.injora.com/products/injora-injs035-360-35kg-waterproof-digital-servo-360-steering-winch-wheel-for-rc)
+
+Le contrôle avant le départ se fonde sur plusieurs mesures au neutre et sur la dérive intégrée. Son message indique la médiane, le pic et l’angle estimé. Chaque commande PWM de PAN est relue dans le PCA9685. Si l’axe est déjà à moins de 3° de la cible, une commande de position peut terminer sans envoyer de PWM.
 
 `reset_positions()` ramène PAN au zéro enregistré, puis commande TILT à 90° et ZOOM à 0°. Le retour de PAN doit être confirmé avant de déplacer TILT et ZOOM. Le zéro de référence est conservé. Pour utiliser la fonction avec la surveillance batterie, lancer `python3 -m station_controller --initial-positions`.
 

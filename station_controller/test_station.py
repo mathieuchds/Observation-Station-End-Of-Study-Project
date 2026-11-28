@@ -96,7 +96,7 @@ class StationTest(TestCase):
     def test_trois_moteurs_et_coupure_sur_fin_du_terminal(self):
         Servo.PAN.angle = 0
         self.events = iter([(1, True), (1, True)])
-        self.read.side_effect = [b"0 45\n1\n2\n0 0\n1\n2\n", b""]
+        self.read.side_effect = [b"0 45\n1 90\n2\n0 0\n1 0\n2\n", b""]
         result = station.run_station(
             self.controller, 0, motor_test=True, motor_speed=1000, battery_check=lambda: BatteryStatus.NORMAL,
         )
@@ -107,7 +107,9 @@ class StationTest(TestCase):
             servo, angle = event.args
             angles_by_servo[servo].append(angle)
         self.assertEqual(angles_by_servo[Servo.TILT], list(range(90, 111, 2)) + list(range(108, 89, -2)))
-        self.assertEqual(angles_by_servo[Servo.PAN], list(range(10, 91, 10)) + list(range(80, -1, -10)))
+        self.assertEqual(angles_by_servo[Servo.PAN], [90, 0])
+        self.assertEqual([event.kwargs["pan_speed_dps"] for event in self.controller.set_angle.call_args_list
+                          if event.args[0] is Servo.PAN], [1000, 1000])
         self.assertEqual(angles_by_servo[Servo.ZOOM], [45, 0])
         self.controller.center_tilt.assert_not_called()
 
@@ -132,9 +134,9 @@ class StationTest(TestCase):
     def test_coupure_batterie_pendant_pan(self):
         Servo.PAN.angle = 0
         self.events = iter([(1, True)])
-        self.read.return_value = b"1\n2\n"
+        self.read.return_value = b"1 90\n2\n"
 
-        def rotate(servo, angle, *, monitor=None):
+        def rotate(servo, angle, *, monitor=None, pan_speed_dps=None):
             if monitor is not None:
                 self.now = 5
                 self.assertFalse(monitor())
@@ -147,10 +149,20 @@ class StationTest(TestCase):
             self.controller, 0, motor_test=True, motor_speed=30, battery_check=battery_check,
         ), 2)
         self.assertEqual(self.controller.set_angle.call_args_list, [
-            call(Servo.PAN, 10, monitor=ANY), call(Servo.PAN, 0),
+            call(Servo.PAN, 90, monitor=ANY, pan_speed_dps=30), call(Servo.PAN, 0),
         ])
         self.controller.center_tilt.assert_called_once()
         self.controller.initialize_zoom.assert_called_once()
+
+    def test_pan_accepte_les_cibles_absolues_signees(self):
+        self.events = iter([(0, True), (0, True)])
+        self.read.side_effect = [b"1\n1 -361\n1 361\n1 NaN\n1 50\n1 -360\n1 360\n1 0\n", b""]
+        result = station.run_station(self.controller, 0, motor_test=True, battery_check=lambda: BatteryStatus.NORMAL)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.controller.set_angle.call_args_list, [
+            call(Servo.PAN, 50, monitor=ANY, pan_speed_dps=None), call(Servo.PAN, -360, monitor=ANY, pan_speed_dps=None),
+            call(Servo.PAN, 360, monitor=ANY, pan_speed_dps=None), call(Servo.PAN, 0, monitor=ANY, pan_speed_dps=None),
+        ])
 
     def test_centrage_tilt_et_coupure_a_la_sortie(self):
         self.events = iter([(1, True), (1, True)])

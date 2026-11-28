@@ -6,30 +6,21 @@ from os import read
 from select import select
 from time import monotonic, sleep
 
-from servomotor_monitoring.pan import PanResult
+from servomotor_monitoring.pan import PAN_LIMIT_DEG, PanResult
 from servomotor_monitoring.servo import MAX_ANGLE, ZOOM_ORIGIN, Servo, ServoController
 
 from .battery import BatteryStatus, check_battery
 
 
-MOTOR_TEST_COMMANDS = {
-    b"1": (Servo.PAN, 0, 90),
-    b"2": (Servo.TILT, 90, 110),
-}
-
-
 def _move_test_axis(controller: ServoController, servo: Servo, current: float | None,
                     origin: float, target: float, speed: float,
-                    monitor: Callable[[], bool]) -> PanResult | None:
+                    monitor: Callable[[], bool]) -> None:
     if current is None:
         controller.set_angle(servo, origin)
         current = origin
     distance = target - current
-    # Les pas de PAN doivent dépasser sa tolérance de position de ±3°.
-    max_step = 10.0 if servo is Servo.PAN else 2.0
-    steps = max(1, ceil(abs(distance) / max_step))
+    steps = max(1, ceil(abs(distance) / 2.0))
     spacing = abs(distance) / steps / speed
-    result = None
     for index in range(1, steps + 1):
         deadline = monotonic() + spacing
         while monitor():
@@ -38,15 +29,9 @@ def _move_test_axis(controller: ServoController, servo: Servo, current: float | 
                 break
             sleep(min(remaining, 0.05))
         else:
-            return PanResult.INTERROMPU
+            return
         angle = target if index == steps else current + distance * index / steps
-        if servo is Servo.PAN:
-            result = controller.set_angle(servo, angle, monitor=monitor)
-            if result is not PanResult.TERMINE:
-                return result
-        else:
-            controller.set_angle(servo, angle)
-    return result
+        controller.set_angle(servo, angle)
 
 
 def _park_after_low_battery(controller: ServoController) -> None:
@@ -94,7 +79,7 @@ def run_station(controller: ServoController, stdin_fd: int, *,
     positioning_only = center_tilt or init_zoom or initial_positions
     prompt = "0 <angle> pour ZOOM"
     if motor_test:
-        prompt += ", 1 pour PAN, 2 pour TILT"
+        prompt += ", 1 <angle> pour PAN, 2 pour TILT"
     pending = b""
     inputs = [stdin_fd]
 
@@ -141,39 +126,41 @@ def run_station(controller: ServoController, stdin_fd: int, *,
                 continue
             if not monitor_battery():
                 break
-            if fields[0] == b"0":
+            if fields[0] == b"0" or (motor_test and fields[0] == b"1"):
+                servo = Servo.ZOOM if fields[0] == b"0" else Servo.PAN
+                low, high = (0, MAX_ANGLE) if servo is Servo.ZOOM else (-PAN_LIMIT_DEG, PAN_LIMIT_DEG)
                 try:
                     angle = float(fields[1]) if len(fields) == 2 else float("nan")
                 except ValueError:
                     angle = float("nan")
-                if not 0 <= angle <= MAX_ANGLE:
-                    print(f"ZOOM : tapez 0 suivi d’un angle de 0 à {MAX_ANGLE}°.", flush=True)
+                if not low <= angle <= high:
+                    print(f"{servo.name} : tapez {fields[0].decode()} suivi d’un angle de {low:g} à {high:g}°.", flush=True)
                     continue
-                if zoom_speed is None:
-                    controller.set_angle(Servo.ZOOM, angle)
-                elif _move_test_axis(
-                    controller, Servo.ZOOM, Servo.ZOOM.angle, ZOOM_ORIGIN, angle, zoom_speed, monitor_battery,
-                ) is PanResult.INTERROMPU:
+                if servo is Servo.PAN:
+                    result = controller.set_angle(servo, angle, monitor=monitor_battery, pan_speed_dps=motor_speed)
+                elif zoom_speed is not None:
+                    _move_test_axis(controller, servo, servo.angle, ZOOM_ORIGIN, angle, zoom_speed, monitor_battery)
+                else:
+                    result = controller.set_angle(servo, angle)
+                if status is not BatteryStatus.NORMAL:
                     break
-                print(f"ZOOM → {angle:g}°", flush=True)
+                if servo is Servo.PAN:
+                    print(f"PAN, cible {angle:g}° : {result.name}, position estimée {servo.angle:+.1f}°", flush=True)
+                else:
+                    print(f"ZOOM → {angle:g}°", flush=True)
                 continue
-            command = MOTOR_TEST_COMMANDS.get(fields[0]) if motor_test and len(fields) == 1 else None
-            if command is None:
+            if not motor_test or fields != [b"2"]:
                 continue
             if motor_speed is None:
-                print("Relancez le test avec --speed pour commander PAN et TILT.", flush=True)
+                print("Relancez le test avec --speed pour commander TILT.", flush=True)
                 continue
-            servo, origin, endpoint = command
-            current = controller.pan_position() if servo is Servo.PAN else servo.angle
-            at_endpoint = current is not None and abs(current - endpoint) <= abs(current - origin)
-            target = origin if at_endpoint else endpoint
-            result = _move_test_axis(controller, servo, current, origin, target, motor_speed, monitor_battery)
+            current = Servo.TILT.angle
+            origin = 90
+            target = origin if current is not None and current >= 100 else 110
+            _move_test_axis(controller, Servo.TILT, current, origin, target, motor_speed, monitor_battery)
             if status is not BatteryStatus.NORMAL:
                 break
-            if servo is Servo.PAN:
-                print(f"PAN, cible {target}° : {result.name}, position estimée {servo.angle:.1f}°", flush=True)
-            else:
-                print(f"{servo.name} → {target}° (écart à l’origine {target - origin:+}°)", flush=True)
+            print(f"TILT → {target}° (écart à l’origine {target - origin:+}°)", flush=True)
 
     print(f"Défaut batterie ({status}). Retour aux positions d’origine.", flush=True)
     _park_after_low_battery(controller)

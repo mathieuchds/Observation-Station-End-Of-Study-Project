@@ -8,7 +8,7 @@ from math import isfinite
 from pathlib import Path
 from time import sleep
 
-from .pan import MPU6050, PAN_LIMIT_DEG, TARGET_TOLERANCE_DEG, PanGuard, PanResult
+from .pan import MPU6050, PAN_LIMIT_DEG, TARGET_TOLERANCE_DEG, PanGuard, PanResult, PanState
 
 
 class Servo(Enum):
@@ -222,10 +222,14 @@ class ServoController:
 
     def pan_position(self) -> float:
         """Renvoie la dernière position signée et validée, en degrés."""
+        return self.pan_state().angle
+
+    def pan_state(self) -> PanState:
+        """Lit la position validée de PAN et le sens éventuellement bloqué."""
         Servo.PAN.angle = None
-        angle = self._pan_guard().state().angle
-        Servo.PAN.angle = angle
-        return angle
+        state = self._pan_guard().state()
+        Servo.PAN.angle = state.angle
+        return state
 
     def _pan_guard(self) -> PanGuard:
         return PanGuard(MPU6050(self._device, self.gyro_address), self.pan_state_file)
@@ -373,6 +377,10 @@ class ServoController:
             flock(self._device.fd, LOCK_EX | LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError(f"Une commande est déjà en cours sur /dev/i2c-{self.bus}.") from exc
+
+    def claim_bus(self) -> None:
+        """Réserve le bus jusqu’à la fermeture du contrôleur sans modifier les sorties."""
+        self._lock_bus()
 
     def _configure(self) -> None:
         self._lock_bus()

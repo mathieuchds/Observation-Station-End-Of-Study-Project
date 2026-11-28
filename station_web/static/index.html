@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b121a">
+  <title>Station d’observation</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="/" aria-label="Accueil de la station"><span class="brand-mark" aria-hidden="true">◎</span> Station d’observation</a>
+      <span class="connection" id="connection" data-state="offline"><i></i> Connexion…</span>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="title-row">
+      <h1>Pilotage local</h1>
+      <span class="mode" id="mode" hidden>Simulation</span>
+    </div>
+    <div class="dashboard">
+      <section class="card video" aria-labelledby="video-title">
+        <div class="card-header"><h2 id="video-title">Flux vidéo</h2></div>
+        <div class="viewfinder">
+          <div class="reticle" aria-hidden="true"><i></i><i></i><i></i><i></i><span>＋</span></div>
+          <p>Flux vidéo à connecter</p>
+        </div>
+      </section>
+
+      <aside class="side" aria-label="Commandes et télémétrie">
+        <section class="card telemetry" aria-labelledby="battery-title">
+          <div class="card-header"><h2 id="battery-title">Batterie moteurs</h2><span class="quiet" id="battery-status">En attente</span></div>
+          <div class="battery-content">
+            <div class="battery-row"><strong id="battery-percent">—</strong><span id="battery-voltage">— V</span></div>
+            <progress id="battery-meter" max="100" aria-label="Charge estimée de la batterie"></progress>
+            <p class="quiet battery-note">Estimation par tension · coupure à 7,0 V</p>
+          </div>
+        </section>
+
+        <section class="card controls" aria-labelledby="controls-title">
+          <div class="card-header"><h2 id="controls-title">Orientation</h2><span class="step">PAN 10° · TILT 5°</span></div>
+          <dl class="axes">
+            <div><dt>PAN</dt><dd id="pan-angle">—</dd><small id="pan-caption">Consigne horizontale</small></div>
+            <div><dt>TILT</dt><dd id="tilt-angle">—</dd><small id="tilt-caption">Consigne verticale</small></div>
+          </dl>
+          <div class="pad" aria-label="Pad directionnel">
+            <button type="button" data-direction="up" aria-label="Incliner vers le haut" aria-keyshortcuts="ArrowUp" disabled>↑</button>
+            <button type="button" data-direction="left" aria-label="Tourner en sens antihoraire" aria-keyshortcuts="ArrowLeft" disabled>←</button>
+            <span class="pad-center" aria-hidden="true">·</span>
+            <button type="button" data-direction="right" aria-label="Tourner en sens horaire" aria-keyshortcuts="ArrowRight" disabled>→</button>
+            <button type="button" data-direction="down" aria-label="Incliner vers le bas" aria-keyshortcuts="ArrowDown" disabled>↓</button>
+          </div>
+          <p class="quiet keyboard">Cliquez ou utilisez les touches fléchées. Maintenez pour répéter.</p>
+          <ul class="limits" id="limits" aria-live="polite" hidden></ul>
+          <div class="orientation-actions">
+            <form class="angle-form" data-action="position" data-axis="pan">
+              <label for="target-pan">Consigne PAN (−360° à +360°)</label>
+              <div><input id="target-pan" type="number" min="-360" max="360" step="any" required disabled>
+                <button class="action" type="submit" disabled>Aller</button></div>
+            </form>
+            <form class="angle-form" data-action="position" data-axis="tilt">
+              <label for="target-tilt">Consigne TILT (−45° à +45°)</label>
+              <div><input id="target-tilt" type="number" min="-45" max="45" step="any" required disabled>
+                <button class="action" type="submit" disabled>Aller</button></div>
+            </form>
+            <button class="action" id="reset" type="button" disabled>Orientation de base</button>
+            <details>
+              <summary>Régler le centre de TILT</summary>
+              <form class="angle-form" data-action="tilt-center">
+                <label for="tilt-center">Centre servo réel (45° à 135°)</label>
+                <div><input id="tilt-center" type="number" min="45" max="135" step="any" required disabled>
+                  <button class="action" type="submit" disabled>Appliquer et centrer</button></div>
+              </form>
+            </details>
+            <details id="reference">
+              <summary>Renseigner l’angle actuel de PAN</summary>
+              <form id="reference-form" class="angle-form" data-action="reference-pan">
+                <label for="reference-angle">Angle réel signé (°)</label>
+                <div>
+                  <input id="reference-angle" type="number" min="-360" max="360" step="any" placeholder="Ex. −25" required disabled>
+                  <button class="action" id="save-reference" type="submit" disabled>Enregistrer</button>
+                </div>
+                <small>Saisissez l’angle par rapport au zéro mécanique, axe immobile.</small>
+              </form>
+            </details>
+          </div>
+          <p class="feedback" id="feedback" role="status">Connexion à la station…</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

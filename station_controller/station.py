@@ -34,9 +34,12 @@ def _move_test_axis(controller: ServoController, servo: Servo, current: float | 
         controller.set_angle(servo, angle)
 
 
-def _park_after_low_battery(controller: ServoController) -> None:
+def park_after_low_battery(controller: ServoController, *, tilt_center: float | None = None) -> None:
     """Positionne les axes fixes, même si le zéro de PAN est indisponible."""
-    controller.center_tilt()
+    if tilt_center is None:
+        controller.center_tilt()
+    else:
+        controller.set_angle(Servo.TILT, tilt_center)
     controller.initialize_zoom()
     try:
         result = controller.set_angle(Servo.PAN, 0)
@@ -163,6 +166,6 @@ def run_station(controller: ServoController, stdin_fd: int, *,
             print(f"TILT → {target}° (écart à l’origine {target - origin:+}°)", flush=True)
 
     print(f"Défaut batterie ({status}). Retour aux positions d’origine.", flush=True)
-    _park_after_low_battery(controller)
+    park_after_low_battery(controller)
     print("Déplacements bloqués.", flush=True)
     return 2

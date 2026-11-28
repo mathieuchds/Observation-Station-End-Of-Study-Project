@@ -1,5 +1,9 @@
 # Observation-Station-End-Of-Study-Project
 
+## Lancer la webapp depuis le PC
+
+Exécuter `./launch_station.sh`, puis ouvrir l’adresse localhost affichée. Le script déploie la webapp sur la Raspberry Pi et ouvre le tunnel SSH. Le [guide de pilotage](station_web/README.md) décrit les commandes du navigateur et le mode simulation.
+
 ## Déployer sur la Raspberry Pi
 
 Lancer `./deploy_to_pi.sh` depuis le dépôt pour mettre à jour `~/servomotor_monitoring` sur `gumapi5`. Le script utilise SSH et `rsync` sur les deux machines. L’option `--dry-run` affiche les changements prévus.

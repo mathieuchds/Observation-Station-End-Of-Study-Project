@@ -6,11 +6,12 @@ from threading import Event, Thread
 
 class AutomaticTracker:
     def __init__(self, station, vision, *, deadband=.1, pan_gain=12, tilt_gain=8,
-                 max_pan_step=8, max_tilt_step=5, pan_sign=1, tilt_sign=-1):
-        values = (deadband, pan_gain, tilt_gain, max_pan_step, max_tilt_step)
+                 max_pan_step=None, max_tilt_step=None, pan_sign=1, tilt_sign=-1):
+        steps = [step for step in (max_pan_step, max_tilt_step) if step is not None]
+        values = (deadband, pan_gain, tilt_gain, *steps)
         if any(not isfinite(value) for value in values) or not 0 <= deadband < 1:
             raise ValueError("Paramètres de suivi automatique invalides.")
-        if min(pan_gain, tilt_gain, max_pan_step, max_tilt_step) <= 0:
+        if min(pan_gain, tilt_gain, *steps) <= 0:
             raise ValueError("Les gains et pas du suivi doivent être positifs.")
         if pan_sign not in (-1, 1) or tilt_sign not in (-1, 1):
             raise ValueError("Le sens des axes doit valoir -1 ou 1.")

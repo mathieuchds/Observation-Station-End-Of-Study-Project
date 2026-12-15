@@ -1,6 +1,7 @@
 """État et sécurités de la commande locale."""
 
 from pathlib import Path
+from sys import float_info
 from tempfile import NamedTemporaryFile
 from threading import Event, Lock
 from time import monotonic
@@ -23,6 +24,10 @@ TILT_STEP = 5
 MAX_STEPS = 3
 DEFAULT_TILT_CENTER = MAX_ANGLE / 2
 TILT_LIMIT = 45
+TILT_COMMAND_INTERVAL = 0.05
+DEFAULT_TILT_SPEED = 90
+DEFAULT_MAX_PAN_STEP = 8
+DEFAULT_MAX_TILT_STEP = 5
 FULL_VOLTAGE = 8.4
 BATTERY_INTERVAL = 5
 DIRECTIONS = {"left": (Servo.PAN, -1), "right": (Servo.PAN, 1),
@@ -51,7 +56,10 @@ class Station:
         self.simulated = simulated
         self.read_battery = read_battery
         self.battery_protection = battery_protection
-        self.pan_speed = pan_speed
+        self.motion_settings = {
+            "pan_speed": pan_speed, "tilt_speed": DEFAULT_TILT_SPEED,
+            "max_pan_step": DEFAULT_MAX_PAN_STEP, "max_tilt_step": DEFAULT_MAX_TILT_STEP,
+        }
         self.tilt_center_file = tilt_center_file
         self.tilt_center = DEFAULT_TILT_CENTER if tilt_center_file is None else load_tilt_center(tilt_center_file)
         self.halt = Event()
@@ -144,6 +152,19 @@ class Station:
             return self._measure(force=force)
         return not self.halt.is_set() and self.fault is None
 
+    def update_motion_settings(self, values):
+        if values.keys() != self.motion_settings.keys():
+            raise ValueError("Les quatre réglages de mouvement sont requis.")
+        if not valid_angle(values["pan_speed"], 0, float_info.max) or values["pan_speed"] == 0:
+            raise ValueError("La vitesse PAN doit être finie et strictement positive.")
+        if not valid_angle(values["tilt_speed"], 5, 180):
+            raise ValueError("Indiquer une vitesse TILT comprise entre 5 et 180 °/s.")
+        if not valid_angle(values["max_pan_step"], .1, PAN_LIMIT_DEG):
+            raise ValueError(f"Indiquer un pas automatique PAN entre 0,1° et {PAN_LIMIT_DEG:g}°.")
+        if not valid_angle(values["max_tilt_step"], .1, TILT_LIMIT):
+            raise ValueError(f"Indiquer un pas automatique TILT entre 0,1° et {TILT_LIMIT:g}°.")
+        self.motion_settings = dict(values)
+
     def _finish_fault(self):
         if self.fault is None or self.fault_handled:
             return
@@ -235,11 +256,23 @@ class Station:
         else:
             self._set_tilt(max(-TILT_LIMIT, min(TILT_LIMIT, self.tilt + sign * steps * TILT_STEP)))
 
-    def _set_tilt(self, target, *, center=None):
+    def _set_tilt(self, target, *, center=None, monitor=lambda: True):
         if center is None:
             center = self.tilt_center
+        destination = center + target
         try:
-            self.controller.set_angle(Servo.TILT, center + target)
+            if self.tilt is None:
+                # Après un défaut, seule la nouvelle consigne est connue.
+                angles = ((destination, 0),)
+            else:
+                start = self.tilt_center + self.tilt
+                angles = self._tilt_angles(start, destination)
+            for angle, delay in angles:
+                if self.halt.wait(delay) or not monitor() or not self._can_move():
+                    self.message = "Mouvement TILT interrompu."
+                    return False
+                self.controller.set_angle(Servo.TILT, angle)
+                self.tilt = angle - self.tilt_center
         except HARDWARE_ERRORS as exc:
             self.tilt = None
             self.message = str(exc)
@@ -247,6 +280,13 @@ class Station:
         self.tilt = target
         self.message = "Consigne TILT envoyée."
         return True
+
+    def _tilt_angles(self, start, destination):
+        speed = self.motion_settings["tilt_speed"]
+        while abs(destination - start) > speed * TILT_COMMAND_INTERVAL:
+            start += speed * TILT_COMMAND_INTERVAL * (1 if destination > start else -1)
+            yield start, TILT_COMMAND_INTERVAL
+        yield destination, abs(destination - start) / speed
 
     def position(self, axis, angle):
         if axis == "pan" and valid_angle(angle, -PAN_LIMIT_DEG, PAN_LIMIT_DEG):
@@ -256,9 +296,12 @@ class Station:
         raise ValueError("Indiquer une consigne PAN entre −360° et +360° ou TILT entre −45° et +45°.")
 
     def track(self, error_x, error_y, *, deadband=.1, pan_gain=12, tilt_gain=8,
-              max_pan_step=8, max_tilt_step=5, pan_sign=1, tilt_sign=-1,
+              max_pan_step=None, max_tilt_step=None, pan_sign=1, tilt_sign=-1,
               active=lambda: True):
         """Corrige l'orientation depuis une erreur image normalisée entre -1 et 1."""
+        settings = self.motion_settings
+        max_pan_step = settings["max_pan_step"] if max_pan_step is None else max_pan_step
+        max_tilt_step = settings["max_tilt_step"] if max_tilt_step is None else max_tilt_step
         values = (error_x, error_y, deadband, pan_gain, tilt_gain, max_pan_step, max_tilt_step)
         if any(type(value) not in (int, float) or not isfinite(value) for value in values):
             raise ValueError("Paramètres de suivi invalides.")
@@ -281,7 +324,7 @@ class Station:
             corrections.append("PAN")
         if abs(error_y) > deadband and self.tilt is not None and active():
             correction = tilt_sign * max(-max_tilt_step, min(max_tilt_step, tilt_gain * error_y))
-            self._set_tilt(max(-TILT_LIMIT, min(TILT_LIMIT, self.tilt + correction)))
+            self._set_tilt(max(-TILT_LIMIT, min(TILT_LIMIT, self.tilt + correction)), monitor=active)
             corrections.append("TILT")
         if not corrections:
             self.message = "Cible centrée." if abs(error_x) <= deadband and abs(error_y) <= deadband else "Suivi bloqué par une limite ou un axe inconnu."
@@ -351,7 +394,7 @@ class Station:
             return
         try:
             result = self.controller.set_angle(
-                Servo.PAN, target, pan_speed_dps=self.pan_speed,
+                Servo.PAN, target, pan_speed_dps=self.motion_settings["pan_speed"],
                 monitor=lambda: monitor() and self._can_move(),
             )
         except HARDWARE_ERRORS as exc:

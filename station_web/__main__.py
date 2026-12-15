@@ -35,7 +35,8 @@ class LocalServer(ThreadingHTTPServer):
     allowed_hosts: set[str]
 
     def state(self):
-        return {**self.station.snapshot, "control_mode": self.control_mode, "vision": self.vision.snapshot}
+        return {**self.station.snapshot, "control_mode": self.control_mode,
+                "motion_settings": self.station.motion_settings, "vision": self.vision.snapshot}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -99,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path not in ("/api/move", "/api/reference-pan", "/api/reset", "/api/position",
                              "/api/tilt-center", "/api/mode", "/api/vision-settings",
-                             "/api/emergency-stop"):
+                             "/api/emergency-stop", "/api/motion-settings"):
             self.send_error(404)
             return
         if self.headers.get_content_type() != "application/json":
@@ -126,6 +127,9 @@ class Handler(BaseHTTPRequestHandler):
                 accepted = True
             elif self.path == "/api/vision-settings":
                 self.server.vision.update_settings(payload)
+                accepted = True
+            elif self.path == "/api/motion-settings":
+                station.update_motion_settings(payload)
                 accepted = True
             elif self.server.control_mode != "manual":
                 self._json(409, self.server.state())

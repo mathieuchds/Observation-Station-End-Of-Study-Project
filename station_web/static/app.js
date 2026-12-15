@@ -6,6 +6,8 @@ const byId = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("fr-FR", {maximumFractionDigits: 1});
 const volts = new Intl.NumberFormat("fr-FR", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const forms = [...document.querySelectorAll("[data-action]")];
+const motionForm = byId("motion-settings");
+const motionFields = ["pan_speed", "tilt_speed", "max_pan_step", "max_tilt_step"];
 const maxBatch = 3;
 const maxPending = 12;
 let state = null;
@@ -16,6 +18,8 @@ let pending = [];
 let held = null;
 let feedbackError = null;
 let visionReady = false;
+let shownMotionSettings = null;
+let savingMotion = false;
 
 function angle(value) {
   if (value === null) return "—";
@@ -47,6 +51,12 @@ function render() {
     radio.disabled = !connected || Boolean(active);
   }
   if (vision && !visionReady) initializeVision(vision);
+  const motionSettings = state?.motion_settings;
+  motionForm.querySelector("fieldset").disabled = !motionSettings || savingMotion;
+  if (motionSettings && motionFields.some((name) => motionSettings[name] !== shownMotionSettings?.[name])) {
+    for (const name of motionFields) motionForm.elements[name].value = motionSettings[name];
+    shownMotionSettings = motionSettings;
+  }
   const battery = state?.battery;
   const meter = byId("battery-meter");
   if (battery?.percent != null) meter.value = battery.percent;
@@ -311,6 +321,30 @@ byId("vision-settings").addEventListener("submit", async (event) => {
   } catch (error) {
     feedback.textContent = error.message;
     feedback.dataset.alert = "true";
+  }
+});
+motionForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const payload = Object.fromEntries(motionFields.map((name) => [name, motionForm.elements[name].valueAsNumber]));
+  const feedback = byId("motion-feedback");
+  savingMotion = true;
+  render();
+  try {
+    const response = await fetch("/api/motion-settings", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error ?? "Réglages refusés.");
+    requestVersion += 1;
+    if (state) state = {...state, motion_settings: result.motion_settings};
+    feedback.textContent = "Réglages de mouvement appliqués.";
+  } catch (error) {
+    feedback.textContent = error.message;
+  } finally {
+    savingMotion = false;
+    render();
   }
 });
 poll();

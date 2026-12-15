@@ -35,6 +35,8 @@ Si le panneau affiche « Aucun flux caméra accessible », vérifier sur la Pi q
 
 ## Commandes et batterie
 
+Dans **Orientation → Vitesses et pas automatiques**, règle les vitesses PAN et TILT en °/s et les plafonds de correction par inférence en mode automatique. Les vitesses s’appliquent en manuel et en automatique pendant le lancement en cours. Le PAN utilise le gyroscope. La vitesse TILT cadence les consignes envoyées au servo. Les plafonds automatiques sont de 8° pour le PAN et 5° pour le TILT par défaut. La correction peut rester inférieure à ces plafonds selon l’erreur de centrage et les gains.
+
 Pour dépanner la station avec une mesure ADS1115 basse, incohérente ou indisponible, lancer `./launch_station.sh --no-battery-protection`. Sur la Pi, l’option est aussi disponible avec `python3 -m station_web --no-battery-protection`. L’interface continue d’afficher l’état de la mesure. Les défauts batterie ne verrouillent plus les déplacements et le seuil bas ne déclenche plus de retour à l’origine ni de coupure des PWM. L’arrêt d’urgence et les limites PAN/TILT restent actifs. Un lancement sans cette option réactive la protection batterie.
 
 - **Arrêt d’urgence** interrompt le suivi et les mouvements, coupe les PWM de ZOOM, PAN et TILT, puis verrouille toutes les commandes. Le réarmement exige un redémarrage de l’application. Si l’interface ne confirme pas l’arrêt, couper physiquement l’alimentation des moteurs.

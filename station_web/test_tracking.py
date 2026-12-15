@@ -67,7 +67,16 @@ class TrackingTest(TestCase):
         self.assertEqual(self.station.snapshot["pan"], 6)
         sleep(.05)
         self.assertEqual(self.station.snapshot["pan"], 6)
+        settings = {**self.station.motion_settings, "max_pan_step": 10, "max_tilt_step": 7}
+        self.station.update_motion_settings(settings)
+        vision.publish(2, {"error_x": 1, "error_y": 1})
+        for _ in range(50):
+            if not self.station.snapshot["busy"] and self.station.snapshot["tilt"] == -7:
+                break
+            sleep(.01)
+        self.assertEqual(self.station.snapshot["pan"], 16)
+        self.assertEqual(self.station.snapshot["tilt"], -7)
         tracker.set_enabled(False)
-        vision.publish(2, {"error_x": .5, "error_y": 0})
+        vision.publish(3, {"error_x": .5, "error_y": 0})
         sleep(.05)
-        self.assertEqual(self.station.snapshot["pan"], 6)
+        self.assertEqual(self.station.snapshot["pan"], 16)

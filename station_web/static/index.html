@@ -97,6 +97,19 @@
             </form>
             <button class="action" id="reset" type="button" disabled>Orientation de base</button>
             <details>
+              <summary>Vitesses et pas automatiques</summary>
+              <form id="motion-settings" class="angle-form">
+                <fieldset class="vision-grid" disabled>
+                  <label>Vitesse PAN (°/s) <input name="pan_speed" type="number" step="any" min="0" required></label>
+                  <label>Vitesse TILT (°/s) <input name="tilt_speed" type="number" step="any" min="5" max="180" required></label>
+                  <label>Pas max. PAN en auto (°) <input name="max_pan_step" type="number" step="any" min="0.1" max="360" required></label>
+                  <label>Pas max. TILT en auto (°) <input name="max_tilt_step" type="number" step="any" min="0.1" max="45" required></label>
+                  <button class="action" type="submit">Appliquer</button>
+                </fieldset>
+                <small id="motion-feedback" role="status"></small>
+              </form>
+            </details>
+            <details>
               <summary>Régler le centre de TILT</summary>
               <form class="angle-form" data-action="tilt-center">
                 <label for="tilt-center">Centre servo réel (45° à 135°)</label>

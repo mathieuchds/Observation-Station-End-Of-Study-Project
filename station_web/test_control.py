@@ -148,3 +148,27 @@ class WebStationTest(TestCase):
             self.assertIsNone(station.snapshot["pan"])
             station.move("up")
             self.assertEqual(station.snapshot["tilt"], 5)
+
+    def test_vitesses_appliquees_aux_commandes_et_validation_du_reglage(self):
+        station = Station(self.controller, read_battery=simulated_battery)
+        settings = {**station.motion_settings, "pan_speed": 35, "tilt_speed": 20}
+        station.update_motion_settings(settings)
+        with self.assertRaises(ValueError):
+            station.update_motion_settings({**settings, "tilt_speed": 0})
+        self.assertEqual(station.motion_settings, settings)
+
+        with patch.object(station.halt, "wait", return_value=False) as wait:
+            with patch.object(self.controller, "set_angle", wraps=self.controller.set_angle) as command:
+                self.assertTrue(station.position("tilt", 2.5))
+                self.assertEqual([call.args for call in command.call_args_list],
+                                 [(Servo.TILT, 91), (Servo.TILT, 92), (Servo.TILT, 92.5)])
+                self.assertAlmostEqual(sum(call.args[0] for call in wait.call_args_list), .125)
+                self.assertTrue(station.move("right"))
+                self.assertEqual(command.call_args.kwargs["pan_speed_dps"], 35)
+
+    def test_interruption_tilt_conserve_la_derniere_consigne(self):
+        station = Station(self.controller, read_battery=simulated_battery)
+        with patch.object(station.halt, "wait", side_effect=[False, True]):
+            station.position("tilt", 10)
+        self.assertEqual(station.snapshot["tilt"], 4.5)
+        self.assertEqual(Servo.TILT.angle, 94.5)

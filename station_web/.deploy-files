@@ -1,7 +1,10 @@
 __main__.py
 control.py
+vision.py
+tracking.py
 static/index.html
 static/style.css
 static/app.js
 README.md
 AGENTS.md
+requirements.txt

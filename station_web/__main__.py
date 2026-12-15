@@ -14,6 +14,8 @@ from servomotor_monitoring.servo import ServoController
 from station_controller.battery import ADS1115_ADDRESS
 
 from .control import BATTERY_INTERVAL, DIRECTIONS, SimulatedController, Station, simulated_battery
+from .tracking import AutomaticTracker
+from .vision import VisionEngine
 
 
 STATIC = Path(__file__).with_name("static")
@@ -25,8 +27,15 @@ ASSETS = {
 
 
 class LocalServer(ThreadingHTTPServer):
-    daemon_threads = False
+    daemon_threads = True
     station: Station
+    vision: VisionEngine
+    tracker: AutomaticTracker
+    control_mode: str
+    allowed_hosts: set[str]
+
+    def state(self):
+        return {**self.station.snapshot, "control_mode": self.control_mode, "vision": self.vision.snapshot}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -48,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _local_host(self):
         port = self.server.server_port
-        allowed = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        allowed = {f"{host}:{port}" for host in self.server.allowed_hosts}
         return self.headers.get("Host", "").lower() in allowed
 
     def do_GET(self):
@@ -56,7 +65,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if self.path == "/api/state":
-            self._json(200, self.server.station.snapshot)
+            self._json(200, self.server.state())
+        elif self.path == "/video":
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            seen = -1
+            try:
+                while True:
+                    frame, sequence = self.server.vision.wait_jpeg(seen)
+                    if frame is None or sequence == seen:
+                        if self.server.vision.stop_event.is_set():
+                            return
+                        continue
+                    seen = sequence
+                    self.wfile.write(
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n"
+                    )
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                return
         elif self.path in ASSETS:
             name, content_type = ASSETS[self.path]
             self._send(200, (STATIC / name).read_bytes(), content_type)
@@ -68,7 +97,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._local_host() or (origin is not None and origin != f'http://{self.headers["Host"]}'):
             self.send_error(403)
             return
-        if self.path not in ("/api/move", "/api/reference-pan", "/api/reset", "/api/position", "/api/tilt-center"):
+        if self.path not in ("/api/move", "/api/reference-pan", "/api/reset", "/api/position",
+                             "/api/tilt-center", "/api/mode", "/api/vision-settings",
+                             "/api/emergency-stop"):
             self.send_error(404)
             return
         if self.headers.get_content_type() != "application/json":
@@ -77,12 +108,29 @@ class Handler(BaseHTTPRequestHandler):
         station = self.server.station
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 256:
+            if not 0 < length <= 4096:
                 raise ValueError
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError
-            if self.path == "/api/move":
+            if self.path == "/api/emergency-stop":
+                self.server.control_mode = "manual"
+                self.server.tracker.set_enabled(False)
+                accepted = station.emergency_stop()
+            elif self.path == "/api/mode":
+                mode = payload["mode"]
+                if mode not in ("manual", "automatic"):
+                    raise ValueError("Mode inconnu.")
+                self.server.control_mode = mode
+                self.server.tracker.set_enabled(mode == "automatic")
+                accepted = True
+            elif self.path == "/api/vision-settings":
+                self.server.vision.update_settings(payload)
+                accepted = True
+            elif self.server.control_mode != "manual":
+                self._json(409, self.server.state())
+                return
+            elif self.path == "/api/move":
                 direction = payload["direction"]
                 if not isinstance(direction, str) or direction not in DIRECTIONS:
                     raise ValueError("Direction invalide.")
@@ -101,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._json(400, {"error": str(exc) or "Commande invalide."})
             return
-        self._json(200 if accepted else 409, station.snapshot)
+        self._json(200 if accepted else 409, self.server.state())
 
     def log_message(self, format, *args):
         if len(args) < 2 or args[1] not in ("200", "409"):
@@ -121,6 +169,15 @@ def main():
     parser.add_argument("--pan-neutral-us", type=int)
     parser.add_argument("--pca-address", type=lambda value: int(value, 0), default=0x40)
     parser.add_argument("--gyro-address", type=lambda value: int(value, 0), default=0x68)
+    parser.add_argument("--camera", default="0", help="index caméra ou chemin vidéo")
+    parser.add_argument("--vision-model", default="yolo11n.pt", help="modèle YOLO PT ou NCNN")
+    parser.add_argument("--no-vision", action="store_true", help="désactiver caméra et inférence")
+    parser.add_argument("--allowed-host", action="append", default=[], help=argparse.SUPPRESS)
+    parser.add_argument("--tracking-deadband", type=float, default=.1, help="zone morte normalisée autour du centre")
+    parser.add_argument("--pan-gain", type=float, default=12, help="gain PAN en degrés pour une erreur normalisée de 1")
+    parser.add_argument("--tilt-gain", type=float, default=8, help="gain TILT en degrés pour une erreur normalisée de 1")
+    parser.add_argument("--invert-pan", action="store_true", help="inverser le sens du suivi PAN")
+    parser.add_argument("--invert-tilt", action="store_true", help="inverser le sens du suivi TILT")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535 or not isfinite(args.pan_speed) or args.pan_speed <= 0:
         parser.error("Indiquer un port valide et une vitesse PAN finie et positive.")
@@ -145,6 +202,17 @@ def main():
             if not args.simulate:
                 controller.claim_bus()
             station = server.station = Station(controller, **options)
+            server.allowed_hosts = {"localhost", "127.0.0.1", *args.allowed_host}
+            vision = server.vision = VisionEngine(args.camera, args.vision_model, enabled=not args.no_vision)
+            tracker = server.tracker = AutomaticTracker(
+                station, vision, deadband=args.tracking_deadband,
+                pan_gain=args.pan_gain, tilt_gain=args.tilt_gain,
+                pan_sign=-1 if args.invert_pan else 1,
+                tilt_sign=1 if args.invert_tilt else -1,
+            )
+            server.control_mode = "manual"
+            vision.start()
+            tracker.start()
             worker = Thread(target=monitor_battery, args=(station,))
             worker.start()
             print(f"Station sur http://localhost:{args.port}", flush=True)
@@ -152,6 +220,8 @@ def main():
                 server.serve_forever()
             finally:
                 station.halt.set()
+                tracker.close()
+                vision.close()
                 worker.join()
     except KeyboardInterrupt:
         return 0

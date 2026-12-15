@@ -22,11 +22,40 @@
     </div>
     <div class="dashboard">
       <section class="card video" aria-labelledby="video-title">
-        <div class="card-header"><h2 id="video-title">Flux vidéo</h2></div>
+        <div class="card-header"><h2 id="video-title">Flux vidéo et inférence YOLO</h2><span class="quiet" id="vision-status">Initialisation…</span></div>
         <div class="viewfinder">
-          <div class="reticle" aria-hidden="true"><i></i><i></i><i></i><i></i><span>＋</span></div>
-          <p>Flux vidéo à connecter</p>
+          <img id="video-stream" src="/video" alt="Flux vidéo annoté de la station">
         </div>
+        <div class="vision-summary">
+          <strong id="vision-target">Aucune cible</strong>
+          <span class="quiet" id="vision-error">Erreur de centrage —</span>
+        </div>
+        <form id="vision-settings" class="vision-settings">
+          <fieldset>
+            <legend>Mode de pilotage</legend>
+            <div class="segmented">
+              <label><input type="radio" name="control-mode" value="manual" checked> Manuel</label>
+              <label><input type="radio" name="control-mode" value="automatic"> Automatique</label>
+            </div>
+            <p class="quiet">Le mode automatique sélectionne une cible YOLO et commande PAN/TILT pour la maintenir au centre.</p>
+          </fieldset>
+          <fieldset>
+            <legend>Sujets détectés</legend>
+            <div class="species" id="species"></div>
+          </fieldset>
+          <fieldset class="vision-grid">
+            <legend>Paramètres automatiques</legend>
+            <label>Confiance minimale <input name="confidence" type="number" min="0.01" max="1" step="0.01" required></label>
+            <label>Priorité <select name="priority"><option value="balanced">Compromis</option><option value="confidence">Confiance</option><option value="closest">Taille apparente</option></select></label>
+            <label>Cadence YOLO (Hz) <input name="yolo_fps" type="number" min="0.2" max="30" step="0.1" required></label>
+            <label>Taille d’inférence <input name="image_size" type="number" min="160" max="1280" step="32" required></label>
+            <label>Lissage <input name="smooth" type="number" min="0.01" max="1" step="0.01" required></label>
+            <label>Marge de changement <input name="switch_margin" type="number" min="0" max="2" step="0.05" required></label>
+            <label class="check"><input name="moving_only" type="checkbox"> Cible mobile uniquement</label>
+          </fieldset>
+          <button class="action" type="submit">Appliquer les paramètres</button>
+          <p class="feedback" id="vision-feedback" role="status"></p>
+        </form>
       </section>
 
       <aside class="side" aria-label="Commandes et télémétrie">
@@ -55,6 +84,7 @@
           <p class="quiet keyboard">Cliquez ou utilisez les touches fléchées. Maintenez pour répéter.</p>
           <ul class="limits" id="limits" aria-live="polite" hidden></ul>
           <div class="orientation-actions">
+            <button class="emergency" id="emergency-stop" type="button" disabled>Arrêt d’urgence</button>
             <form class="angle-form" data-action="position" data-axis="pan">
               <label for="target-pan">Consigne PAN (−360° à +360°)</label>
               <div><input id="target-pan" type="number" min="-360" max="360" step="any" required disabled>

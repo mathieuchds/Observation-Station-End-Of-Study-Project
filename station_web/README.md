@@ -3,17 +3,37 @@
 Depuis la racine du dépôt sur le PC, lancer la station.
 
 ```bash
+./setup_pi.sh  # seulement lors de la première installation
 ./launch_station.sh
 ```
 
 Le script copie les trois dossiers sur la Pi, lance le serveur sur sa boucle locale et ouvre le tunnel SSH. Arrêter l’automate ou le test terminal sur la Pi avant le lancement. La Pi doit déjà disposer de Python et des dépendances indiquées dans `station_controller/requirements.txt`.
 
-Ouvrir [localhost:8000](http://localhost:8000) quand le terminal confirme le démarrage. Pour changer de port, utiliser `./launch_station.sh --port 8080`. Garder le terminal ouvert. Ctrl+C arrête le serveur et le tunnel.
+Ouvrir l’adresse affichée par le terminal quand celui-ci confirme le démarrage. Sous Linux natif, il s’agit de `http://127.0.0.1:8000`. Sous WSL, le script affiche l’adresse IPv4 WSL accessible depuis le navigateur Windows. Pour changer de port, utiliser `./launch_station.sh --port 8080`. Garder le terminal ouvert. Ctrl+C arrête le serveur et le tunnel.
 
 Pour un essai sans Raspberry Pi, utiliser `./launch_station.sh --simulate`. Depuis le bureau de la Pi, le lancement direct reste possible avec `python3 -m station_web`. Ce module accepte `--port`, `--pan-speed`, `--pan-neutral-us`, `--gyro-address` et `--pca-address`.
 
+## Vision et mode automatique
+
+La page intègre le flux annoté YOLO et permet de choisir entre le pilotage manuel et le mode automatique. En automatique, une boucle proportionnelle transforme l'erreur normalisée de la cible en petites corrections PAN/TILT. Une zone morte de 10 % autour du centre évite les oscillations ; une seule correction est lancée par nouvelle inférence. Le retour en mode manuel interrompt le suivi. Les limites mécaniques et toutes les sécurités batterie restent actives.
+
+Par défaut, une erreur horizontale positive commande PAN dans le sens positif et une cible située sous le centre diminue TILT. Selon le montage de la caméra, utiliser `--invert-pan` ou `--invert-tilt`. Les options `--tracking-deadband`, `--pan-gain` et `--tilt-gain` permettent d'ajuster la stabilité et la réactivité.
+
+```bash
+./launch_station.sh --invert-pan
+./launch_station.sh --tracking-deadband 0.15 --pan-gain 10 --tilt-gain 6
+```
+
+La caméra `0` et le modèle `yolo11n.pt` sont utilisés par défaut. Le modèle doit déjà être présent sur la Pi ; il n'est pas inclus dans le dépôt.
+
+```bash
+python3 -m station_web --camera /dev/video0 --vision-model /chemin/yolo11n_ncnn_model
+python3 -m station_web --no-vision
+```
+
 ## Commandes et batterie
 
+- **Arrêt d’urgence** interrompt le suivi et les mouvements, coupe les PWM de ZOOM, PAN et TILT, puis verrouille toutes les commandes. Le réarmement exige un redémarrage de l’application. Si l’interface ne confirme pas l’arrêt, couper physiquement l’alimentation des moteurs.
 - Gauche et droite commandent PAN par rapport à son zéro mécanique. La consigne et l’angle estimé au gyroscope sont affichés. La plage de référence est de −360° à +360° avec la marge d’arrêt du pilote. Quand un sens est bloqué, la flèche correspondante est désactivée et l’autre sens reste disponible.
 - Haut et bas commandent TILT entre −45° et +45° autour du centre. **Régler le centre de TILT** accepte une consigne servo réelle entre 45° et 135°, recentre TILT et mémorise ce réglage sur la Pi. Au démarrage, TILT est affiché à son origine théorique.
 - Les flèches à l’écran et au clavier avancent de 10° pour PAN et de 5° pour TILT. Des appuis rapprochés peuvent être regroupés. Un appui maintenu se répète jusqu’au relâchement ou à la limite. Au relâchement, les répétitions en attente sont annulées et le groupe déjà envoyé peut se terminer.

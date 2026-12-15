@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event, Lock
 from time import monotonic
+from math import isfinite
 
 from servomotor_monitoring.pan import PAN_LIMIT_DEG, STOP_MARGIN_DEG, PanResult, PanState
 from servomotor_monitoring.servo import MAX_ANGLE, Servo
@@ -164,6 +165,26 @@ class Station:
         finally:
             self.operation.release()
 
+    def emergency_stop(self):
+        """Interrompt les mouvements, coupe les PWM et verrouille la station."""
+        self.halt.set()
+        with self.operation:
+            self.fault = "Arrêt d’urgence activé."
+            self.fault_handled = True
+            self.healthy = False
+            self.busy = False
+            self.message = "PWM coupés. Redémarrer l’application pour réarmer la station."
+            failures = []
+            for servo in Servo:
+                try:
+                    self.controller.stop(servo)
+                except HARDWARE_ERRORS as exc:
+                    failures.append(str(exc))
+            if failures:
+                self.message = "Arrêt demandé, mais la coupure PWM n’a pas pu être confirmée."
+            self._publish()
+        return True
+
     def _command(self, action, *args):
         if not self.operation.acquire(blocking=False):
             return False
@@ -172,7 +193,8 @@ class Station:
             self._publish()
             if self._measure(force=True):
                 action(*args)
-            return True
+                return True
+            return False
         finally:
             try:
                 self._finish_fault()
@@ -221,6 +243,39 @@ class Station:
         if axis == "tilt" and valid_angle(angle, -TILT_LIMIT, TILT_LIMIT):
             return self._command(self._set_tilt, angle)
         raise ValueError("Indiquer une consigne PAN entre −360° et +360° ou TILT entre −45° et +45°.")
+
+    def track(self, error_x, error_y, *, deadband=.1, pan_gain=12, tilt_gain=8,
+              max_pan_step=8, max_tilt_step=5, pan_sign=1, tilt_sign=-1,
+              active=lambda: True):
+        """Corrige l'orientation depuis une erreur image normalisée entre -1 et 1."""
+        values = (error_x, error_y, deadband, pan_gain, tilt_gain, max_pan_step, max_tilt_step)
+        if any(type(value) not in (int, float) or not isfinite(value) for value in values):
+            raise ValueError("Paramètres de suivi invalides.")
+        if not -1 <= error_x <= 1 or not -1 <= error_y <= 1 or not 0 <= deadband < 1:
+            raise ValueError("Erreur de suivi ou zone morte invalide.")
+        if min(pan_gain, tilt_gain, max_pan_step, max_tilt_step) <= 0 or pan_sign not in (-1, 1) or tilt_sign not in (-1, 1):
+            raise ValueError("Gain, pas maximal ou sens de suivi invalide.")
+        return self._command(
+            self._track, error_x, error_y, deadband, pan_gain, tilt_gain,
+            max_pan_step, max_tilt_step, pan_sign, tilt_sign, active,
+        )
+
+    def _track(self, error_x, error_y, deadband, pan_gain, tilt_gain,
+               max_pan_step, max_tilt_step, pan_sign, tilt_sign, active):
+        corrections = []
+        if abs(error_x) > deadband and self.pan is not None and active():
+            correction = pan_sign * max(-max_pan_step, min(max_pan_step, pan_gain * error_x))
+            target = max(-PAN_LIMIT_DEG, min(PAN_LIMIT_DEG, self.pan_target + correction))
+            self._set_pan(target, monitor=active)
+            corrections.append("PAN")
+        if abs(error_y) > deadband and self.tilt is not None and active():
+            correction = tilt_sign * max(-max_tilt_step, min(max_tilt_step, tilt_gain * error_y))
+            self._set_tilt(max(-TILT_LIMIT, min(TILT_LIMIT, self.tilt + correction)))
+            corrections.append("TILT")
+        if not corrections:
+            self.message = "Cible centrée." if abs(error_x) <= deadband and abs(error_y) <= deadband else "Suivi bloqué par une limite ou un axe inconnu."
+        elif active():
+            self.message = f"Suivi automatique : correction {'/'.join(corrections)}."
 
     def set_tilt_center(self, center):
         if not valid_angle(center, TILT_LIMIT, MAX_ANGLE - TILT_LIMIT):
@@ -275,7 +330,7 @@ class Station:
         self._set_pan(0)
         self.message = "TILT recentré. " + self.message
 
-    def _set_pan(self, target):
+    def _set_pan(self, target, *, monitor=lambda: True):
         if self.pan is None:
             self.message = "PAN inconnu. Renseigner son angle actuel."
             return
@@ -284,7 +339,10 @@ class Station:
             self.message = self.snapshot["limits"][direction]
             return
         try:
-            result = self.controller.set_angle(Servo.PAN, target, pan_speed_dps=self.pan_speed, monitor=self._measure)
+            result = self.controller.set_angle(
+                Servo.PAN, target, pan_speed_dps=self.pan_speed,
+                monitor=lambda: monitor() and self._measure(),
+            )
         except HARDWARE_ERRORS as exc:
             self._read_pan()
             self.message = str(exc)

@@ -15,6 +15,7 @@ let requestVersion = 0;
 let pending = [];
 let held = null;
 let feedbackError = null;
+let visionReady = false;
 
 function angle(value) {
   if (value === null) return "—";
@@ -22,7 +23,7 @@ function angle(value) {
 }
 
 function canStep(direction) {
-  if (!state || state.fault || (active && active.action !== "move") || state.limits[direction]) return false;
+  if (!state || state.control_mode !== "manual" || state.fault || (active && active.action !== "move") || state.limits[direction]) return false;
   return (direction === "left" || direction === "right" ? state.pan : state.tilt) !== null;
 }
 
@@ -32,6 +33,20 @@ function render() {
   connection.dataset.state = connected ? "online" : "offline";
   connection.lastChild.textContent = connected ? " Connectée" : " Hors connexion";
   byId("mode").hidden = state?.mode !== "simulation";
+  const vision = state?.vision;
+  byId("vision-status").textContent = vision?.status ?? "Vision indisponible";
+  const target = vision?.target;
+  byId("vision-target").textContent = target
+    ? `${target.class_name} · ${Math.round(target.confidence * 100)} %`
+    : "Aucune cible";
+  byId("vision-error").textContent = target
+    ? `Erreur x ${number.format(target.error_x)} · y ${number.format(target.error_y)}`
+    : "Erreur de centrage —";
+  for (const radio of document.querySelectorAll('[name="control-mode"]')) {
+    radio.checked = radio.value === (state?.control_mode ?? "manual");
+    radio.disabled = !connected || Boolean(active);
+  }
+  if (vision && !visionReady) initializeVision(vision);
   const battery = state?.battery;
   const meter = byId("battery-meter");
   if (battery?.percent != null) meter.value = battery.percent;
@@ -69,8 +84,9 @@ function render() {
     button.classList.toggle("active", active?.payload.direction === direction);
     button.title = limits[direction] ?? "";
   }
-  const locked = !connected || Boolean(active || state.busy || state.fault || pending.length);
+  const locked = !connected || state.control_mode !== "manual" || Boolean(active || state.busy || state.fault || pending.length);
   byId("reset").disabled = locked;
+  byId("emergency-stop").disabled = !connected || Boolean(state?.fault);
   for (const form of forms) {
     const disabled = locked || (form.dataset.axis === "pan" && state.pan === null);
     form.querySelector("input").disabled = disabled;
@@ -82,6 +98,28 @@ function render() {
     : state.fault ? `${state.fault} ${state.message}`
     : active?.action === "reference-pan" ? "Enregistrement de PAN…"
     : active || state.busy ? "Commande en cours…" : feedbackError ?? state.message;
+}
+
+function initializeVision(vision) {
+  const container = byId("species");
+  for (const [id, name] of Object.entries(vision.species)) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.name = "class";
+    input.value = id;
+    label.append(input, document.createTextNode(name));
+    container.append(label);
+  }
+  const settings = vision.settings;
+  const selected = new Set(settings.classes.split(","));
+  for (const input of document.querySelectorAll('[name="class"]')) input.checked = selected.has(input.value);
+  const form = byId("vision-settings");
+  for (const name of ["confidence", "priority", "yolo_fps", "image_size", "smooth", "switch_margin"]) {
+    form.elements[name].value = settings[name];
+  }
+  form.elements.moving_only.checked = settings.moving_only;
+  visionReady = true;
 }
 
 async function poll() {
@@ -199,6 +237,25 @@ for (const button of buttons) {
 }
 
 byId("reset").addEventListener("click", () => command("reset", {}));
+byId("emergency-stop").addEventListener("click", async () => {
+  clearMoves();
+  feedbackError = null;
+  requestVersion += 1;
+  byId("emergency-stop").disabled = true;
+  try {
+    const response = await fetch("/api/emergency-stop", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: "{}",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error ?? "Arrêt d’urgence non confirmé.");
+    state = result;
+  } catch (error) {
+    feedbackError = `${error.message} Couper physiquement l’alimentation des moteurs.`;
+  }
+  render();
+});
 for (const form of forms) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -216,5 +273,43 @@ document.addEventListener("keydown", (event) => {
 });
 document.addEventListener("keyup", (event) => endHold(event.key));
 window.addEventListener("blur", clearMoves);
+for (const radio of document.querySelectorAll('[name="control-mode"]')) {
+  radio.addEventListener("change", () => {
+    if (radio.checked) {
+      clearMoves();
+      command("mode", {mode: radio.value});
+    }
+  });
+}
+byId("vision-settings").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const classes = [...form.querySelectorAll('[name="class"]:checked')].map((input) => input.value).join(",");
+  const feedback = byId("vision-feedback");
+  if (!classes) {
+    feedback.textContent = "Sélectionner au moins un sujet.";
+    feedback.dataset.alert = "true";
+    return;
+  }
+  const payload = {classes, priority: form.elements.priority.value,
+    confidence: form.elements.confidence.valueAsNumber,
+    yolo_fps: form.elements.yolo_fps.valueAsNumber,
+    image_size: form.elements.image_size.valueAsNumber,
+    smooth: form.elements.smooth.valueAsNumber,
+    switch_margin: form.elements.switch_margin.valueAsNumber,
+    moving_only: form.elements.moving_only.checked};
+  try {
+    const response = await fetch("/api/vision-settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error ?? "Réglages refusés.");
+    state = result;
+    feedback.textContent = "Paramètres de vision appliqués.";
+    feedback.dataset.alert = "false";
+    render();
+  } catch (error) {
+    feedback.textContent = error.message;
+    feedback.dataset.alert = "true";
+  }
+});
 poll();
 window.setInterval(poll, 1500);

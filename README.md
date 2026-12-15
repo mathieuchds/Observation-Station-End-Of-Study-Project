@@ -2,6 +2,14 @@
 
 ## Lancer la webapp depuis le PC
 
+Au premier lancement, créer l’environnement virtuel et installer les dépendances sur la Raspberry Pi :
+
+```bash
+./setup_pi.sh
+```
+
+Cette étape installe notamment OpenCV (`cv2`), Ultralytics, une version CPU de PyTorch et le pilote I²C dans `~/.venvs/observation-station` sur la Pi. PyTorch est pris depuis l’index CPU officiel afin d’éviter les paquets CUDA/NVIDIA de plusieurs gigaoctets, inutiles sur la Pi. Si `../yolo11n.pt` existe sur le PC, le script le copie également dans le dossier personnel de la Pi. L’installation n’est à refaire que lorsque les dépendances changent.
+
 Exécuter `./launch_station.sh`, puis ouvrir l’adresse localhost affichée. Le script déploie la webapp sur la Raspberry Pi et ouvre le tunnel SSH. Le [guide de pilotage](station_web/README.md) décrit les commandes du navigateur et le mode simulation.
 
 ## Déployer sur la Raspberry Pi

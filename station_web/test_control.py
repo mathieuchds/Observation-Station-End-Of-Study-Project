@@ -119,6 +119,28 @@ class WebStationTest(TestCase):
         park.assert_called_once_with(self.controller, tilt_center=90)
         self.assertIsNotNone(station.snapshot["fault"])
 
+    def test_batterie_non_bloquante_affiche_les_defauts_sans_arreter_les_moteurs(self):
+        low = BatteryReading(17_000, ADS1115_CONFIG)
+        read_battery = Mock(side_effect=[OSError("ADS absent"), low, simulated_battery()])
+        with patch("station_web.control.park_after_low_battery") as park:
+            with patch.object(self.controller, "stop", wraps=self.controller.stop) as stop:
+                station = Station(self.controller, read_battery=read_battery, battery_protection=False)
+                self.assertEqual(station.snapshot["battery"]["status"], "unavailable")
+                self.assertFalse(station.snapshot["battery"]["protection"])
+                self.assertTrue(station.move("up"))
+                station.poll()
+                self.assertEqual(station.snapshot["battery"]["status"], "low")
+                self.assertEqual(station.snapshot["battery"]["percent"], 0)
+                self.assertTrue(station.move("right"))
+                station.poll()
+                self.assertEqual(station.snapshot["battery"]["status"], "normal")
+                self.assertIsNone(station.snapshot["fault"])
+                park.assert_not_called()
+                stop.assert_not_called()
+                self.assertTrue(station.emergency_stop())
+                self.assertEqual(stop.call_count, len(Servo))
+                self.assertFalse(station.move("up"))
+
     def test_pan_inconnu_ne_bloque_pas_tilt(self):
         with patch.object(self.controller, "pan_state", side_effect=RuntimeError):
             station = Station(self.controller, read_battery=simulated_battery)

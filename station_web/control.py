@@ -46,10 +46,11 @@ def load_tilt_center(path):
 
 class Station:
     def __init__(self, controller, *, simulated=False, read_battery=read_battery_measurement,
-                 pan_speed=70, tilt_center_file=None):
+                 pan_speed=70, tilt_center_file=None, battery_protection=True):
         self.controller = controller
         self.simulated = simulated
         self.read_battery = read_battery
+        self.battery_protection = battery_protection
         self.pan_speed = pan_speed
         self.tilt_center_file = tilt_center_file
         self.tilt_center = DEFAULT_TILT_CENTER if tilt_center_file is None else load_tilt_center(tilt_center_file)
@@ -97,7 +98,10 @@ class Station:
             percent = round(100 * min(1, max(0, fraction)))
         self.snapshot = {
             "mode": "simulation" if self.simulated else "hardware",
-            "battery": {"percent": percent, "voltage": self.voltage, "status": self.battery_status},
+            "battery": {
+                "percent": percent, "voltage": self.voltage, "status": self.battery_status,
+                "protection": self.battery_protection,
+            },
             "pan": self.pan_target,
             "pan_measured": self.pan.angle if self.pan is not None else None,
             "tilt": self.tilt,
@@ -119,12 +123,14 @@ class Station:
         except HARDWARE_ERRORS:
             self.voltage = None
             self.battery_status = "unavailable"
-            self.fault = self.fault or "Mesure de batterie indisponible."
+            if self.battery_protection:
+                self.fault = self.fault or "Mesure de batterie indisponible."
         else:
             self.voltage = reading.pack_voltage
             if reading.status is BatteryStatus.ANORMAL:
                 self.battery_status = "low"
-                self.fault = self.fault or "Seuil batterie atteint."
+                if self.battery_protection:
+                    self.fault = self.fault or "Seuil batterie atteint."
             else:
                 self.battery_status = "normal"
                 if self.fault is None:
@@ -132,6 +138,11 @@ class Station:
         self.battery_due = monotonic() + BATTERY_INTERVAL
         self._publish()
         return self.fault is None
+
+    def _can_move(self, *, force=False):
+        if self.battery_protection:
+            return self._measure(force=force)
+        return not self.halt.is_set() and self.fault is None
 
     def _finish_fault(self):
         if self.fault is None or self.fault_handled:
@@ -191,7 +202,7 @@ class Station:
         try:
             self.busy = True
             self._publish()
-            if self._measure(force=True):
+            if self._can_move(force=True):
                 action(*args)
                 return True
             return False
@@ -341,7 +352,7 @@ class Station:
         try:
             result = self.controller.set_angle(
                 Servo.PAN, target, pan_speed_dps=self.pan_speed,
-                monitor=lambda: monitor() and self._measure(),
+                monitor=lambda: monitor() and self._can_move(),
             )
         except HARDWARE_ERRORS as exc:
             self._read_pan()

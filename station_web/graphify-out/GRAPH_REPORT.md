@@ -1,82 +1,87 @@
-# Graph Report - station_web  (2026-11-28)
+# Graph Report - station_web  (2026-12-15)
 
 ## Corpus Check
 - cluster-only mode — file stats not available
 
 ## Summary
-- 94 nodes · 203 edges · 6 communities (3 shown, 3 thin omitted)
-- Extraction: 84% EXTRACTED · 16% INFERRED · 0% AMBIGUOUS · INFERRED: 33 edges (avg confidence: 0.86)
+- 145 nodes · 313 edges · 11 communities (3 shown, 8 thin omitted)
+- Extraction: 85% EXTRACTED · 15% INFERRED · 0% AMBIGUOUS · INFERRED: 48 edges (avg confidence: 0.86)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `05487ece`
+- Built from commit: `3b444eac`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
-- __main__.py
 - Station
 - control.py
 - app.js
 - Handler
 - SimulatedController
+- Handler
+- AutomaticTracker
+- Handler
+- .reference_pan
 
 ## God Nodes (most connected - your core abstractions)
-1. `Station` - 33 edges
-2. `WebStationTest` - 14 edges
-3. `SimulatedController` - 12 edges
-4. `simulated_battery()` - 12 edges
-5. `Handler` - 8 edges
-6. `main()` - 8 edges
-7. `render()` - 7 edges
-8. `drainMoves()` - 6 edges
-9. `canStep()` - 5 edges
-10. `command()` - 5 edges
+1. `Station` - 41 edges
+2. `VisionEngine` - 15 edges
+3. `SimulatedController` - 15 edges
+4. `WebStationTest` - 15 edges
+5. `simulated_battery()` - 15 edges
+6. `AutomaticTracker` - 12 edges
+7. `TrackingTest` - 10 edges
+8. `main()` - 10 edges
+9. `Handler` - 8 edges
+10. `render()` - 8 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `WebStationTest` --uses--> `Station`  [INFERRED]
+- `TrackingTest` --uses--> `Station`  [INFERRED]
+  test_tracking.py → control.py
+- `TrackingTest` --uses--> `AutomaticTracker`  [INFERRED]
+  test_tracking.py → tracking.py
+- `WebStationTest` --uses--> `SimulatedController`  [INFERRED]
   test_control.py → control.py
 - `LocalServer` --uses--> `Station`  [INFERRED]
   __main__.py → control.py
-- `main()` --indirect_call--> `simulated_battery()`  [INFERRED]
-  __main__.py → control.py
-- `main()` --calls--> `SimulatedController`  [EXTRACTED]
-  __main__.py → control.py
-- `WebStationTest` --uses--> `SimulatedController`  [INFERRED]
+- `WebStationTest` --uses--> `Station`  [INFERRED]
   test_control.py → control.py
 
 ## Import Cycles
 - None detected.
 
-## Communities (6 total, 3 thin omitted)
+## Communities (11 total, 8 thin omitted)
 
-### Community 0 - "__main__.py"
-Cohesion: 0.17
-Nodes (3): simulated_battery(), SimulatedController, WebStationTest
+### Community 1 - "Station"
+Cohesion: 0.22
+Nodes (18): angle(), buttons, byId(), canStep(), clearMoves(), command(), drainMoves(), endHold() (+10 more)
 
 ### Community 2 - "control.py"
-Cohesion: 0.23
-Nodes (17): angle(), buttons, byId(), canStep(), clearMoves(), command(), drainMoves(), endHold() (+9 more)
+Cohesion: 0.17
+Nodes (3): _is_v4l2_capture(), validate_settings(), VisionEngine
 
 ### Community 4 - "Handler"
 Cohesion: 0.21
 Nodes (3): LocalServer, main(), monitor_battery()
 
 ## Knowledge Gaps
-- **3 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **8 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Station` connect `Station` to `__main__.py`, `app.js`, `Handler`?**
-  _High betweenness centrality (0.302) - this node is a cross-community bridge._
-- **Are the 2 inferred relationships involving `Station` (e.g. with `LocalServer` and `WebStationTest`) actually correct?**
-  _`Station` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **Why does `SimulatedController` connect `__main__.py` to `app.js`, `Handler`?**
-  _High betweenness centrality (0.117) - this node is a cross-community bridge._
+- **Why does `Station` connect `SimulatedController` to `__main__.py`, `app.js`, `Handler`, `Handler`, `.move`, `.reference_pan`?**
+  _High betweenness centrality (0.314) - this node is a cross-community bridge._
+- **Are the 3 inferred relationships involving `Station` (e.g. with `LocalServer` and `WebStationTest`) actually correct?**
+  _`Station` has 3 INFERRED edges - model-reasoned connections that need verification._
+- **Should `__main__.py` be split into smaller, more focused modules?**
+  _Cohesion score 0.13043478260869565 - nodes in this community are weakly interconnected._
+- **Why does `VisionEngine` connect `control.py` to `__main__.py`, `Handler`?**
+  _High betweenness centrality (0.156) - this node is a cross-community bridge._
+- **Are the 2 inferred relationships involving `SimulatedController` (e.g. with `WebStationTest` and `TrackingTest`) actually correct?**
+  _`SimulatedController` has 2 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `SimulatedController` connect `app.js` to `__main__.py`, `Handler`, `Handler`?**
+  _High betweenness centrality (0.094) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `WebStationTest` (e.g. with `SimulatedController` and `Station`) actually correct?**
   _`WebStationTest` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **Why does `Handler` connect `SimulatedController` to `Handler`?**
-  _High betweenness centrality (0.114) - this node is a cross-community bridge._
-- **Are the 8 inferred relationships involving `simulated_battery()` (e.g. with `main()` and `.test_centre_tilt_persistant_et_limites_reelles()`) actually correct?**
-  _`simulated_battery()` has 8 INFERRED edges - model-reasoned connections that need verification._

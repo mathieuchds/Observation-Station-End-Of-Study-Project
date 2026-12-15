@@ -5,17 +5,18 @@ root_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 port=8000
 simulate=false
 vision_model=yolo11n.pt
-camera=0
+camera=auto
 remote_python=.venvs/observation-station/bin/python
 tracking_deadband=0.1
 pan_gain=12
 tilt_gain=8
 invert_pan=false
 invert_tilt=false
+station_flags=()
 browser_host=127.0.0.1
 
 usage() {
-    printf 'Usage : %s [--port PORT] [--camera SOURCE] [--vision-model CHEMIN] [--tracking-deadband VALEUR] [--pan-gain VALEUR] [--tilt-gain VALEUR] [--invert-pan] [--invert-tilt] [--simulate]\n' "${0##*/}"
+    printf 'Usage : %s [--port PORT] [--camera SOURCE] [--vision-model CHEMIN] [--tracking-deadband VALEUR] [--pan-gain VALEUR] [--tilt-gain VALEUR] [--invert-pan] [--invert-tilt] [--no-battery-protection] [--simulate]\n' "${0##*/}"
     printf 'Déploie la station, lance la webapp sur la Pi et ouvre un tunnel vers localhost.\n'
     printf 'Le mode --simulate lance la webapp directement sur ce PC.\n'
     printf 'Exécuter ./setup_pi.sh une fois avant le premier lancement sur la Pi.\n'
@@ -34,6 +35,7 @@ while (( $# > 0 )); do
         --simulate) simulate=true ;;
         --invert-pan) invert_pan=true ;;
         --invert-tilt) invert_tilt=true ;;
+        --no-battery-protection) station_flags+=(--no-battery-protection) ;;
         --tracking-deadband|--pan-gain|--tilt-gain)
             if (( $# < 2 )); then
                 usage >&2
@@ -87,7 +89,7 @@ $invert_tilt && tracking_args+=(--invert-tilt)
 
 cd -- "$root_dir"
 if $simulate; then
-    exec python3 -m station_web --simulate --port "$port" --camera "$camera" --vision-model "$vision_model" "${tracking_args[@]}"
+    exec python3 -m station_web --simulate --port "$port" --camera "$camera" --vision-model "$vision_model" "${tracking_args[@]}" "${station_flags[@]}"
 fi
 
 ./deploy_to_pi.sh servomotor_monitoring station_controller station_web
@@ -101,4 +103,4 @@ printf 'Garder ce terminal ouvert. Ctrl+C arrête la webapp et le tunnel.\n'
 exec ssh -tt -i ~/.ssh/gumapi5_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 \
     -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
     -L "$browser_host:$port:127.0.0.1:$port" guma@100.109.194.50 \
-    "exec '$remote_python' -m station_web --port '$port' --allowed-host '$browser_host' --camera '$camera' --vision-model '$vision_model' --tracking-deadband '$tracking_deadband' --pan-gain '$pan_gain' --tilt-gain '$tilt_gain' $($invert_pan && printf %s --invert-pan) $($invert_tilt && printf %s --invert-tilt)"
+    "exec '$remote_python' -m station_web --port '$port' --allowed-host '$browser_host' --camera '$camera' --vision-model '$vision_model' --tracking-deadband '$tracking_deadband' --pan-gain '$pan_gain' --tilt-gain '$tilt_gain' $($invert_pan && printf %s --invert-pan) $($invert_tilt && printf %s --invert-tilt) ${station_flags[*]}"

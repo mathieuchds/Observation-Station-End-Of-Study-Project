@@ -54,8 +54,10 @@ function render() {
   byId("battery-percent").textContent = battery?.percent == null ? "—" : `${battery.percent} %`;
   byId("battery-voltage").textContent = battery?.voltage == null ? "— V" : `${volts.format(battery.voltage)} V`;
   const batteryLabel = byId("battery-status");
-  batteryLabel.textContent = {normal: "Disponible", low: "Seuil atteint", unavailable: "Indisponible"}[battery?.status] ?? "Indisponible";
-  batteryLabel.dataset.alert = battery?.status !== "normal";
+  const batteryStatus = {normal: "Disponible", low: "Seuil atteint", unavailable: "Indisponible"}[battery?.status] ?? "Indisponible";
+  const protectionDisabled = battery?.protection === false;
+  batteryLabel.textContent = protectionDisabled ? `${batteryStatus} · Protection désactivée` : batteryStatus;
+  batteryLabel.dataset.alert = protectionDisabled || battery?.status !== "normal";
 
   byId("pan-angle").textContent = angle(state?.pan ?? null);
   byId("tilt-angle").textContent = angle(state?.tilt ?? null);

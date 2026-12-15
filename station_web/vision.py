@@ -2,8 +2,41 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from struct import unpack_from
+from sys import platform
 from threading import Condition, Event, Lock, Thread
-from time import monotonic, sleep
+from time import monotonic
+
+
+# ABI V4L2 Linux sur la Pi. OpenCV CAP_V4L2 attend une entrée vidéo
+# simple plan, accessible via VIDIOC_G_INPUT.
+VIDIOC_QUERYCAP = 0x80685600
+VIDIOC_G_INPUT = 0x80045626
+V4L2_CAP_VIDEO_CAPTURE = 0x00000001
+V4L2_CAP_DEVICE_CAPS = 0x80000000
+
+
+def _is_v4l2_capture(path):
+    from fcntl import ioctl
+    from os import O_NONBLOCK, O_RDONLY, close, open
+
+    try:
+        fd = open(path, O_RDONLY | O_NONBLOCK)
+        try:
+            capability = bytearray(104)
+            ioctl(fd, VIDIOC_QUERYCAP, capability)
+            capabilities, device_caps = unpack_from("=II", capability, 84)
+            if capabilities & V4L2_CAP_DEVICE_CAPS:
+                capabilities = device_caps
+            if not capabilities & V4L2_CAP_VIDEO_CAPTURE:
+                return False
+            ioctl(fd, VIDIOC_G_INPUT, bytearray(4))
+            return True
+        finally:
+            close(fd)
+    except OSError:
+        return False
 
 
 SPECIES = {
@@ -64,7 +97,7 @@ def validate_settings(values):
 class VisionEngine:
     """Produit le flux annoté et l'erreur normalisée de la cible choisie."""
 
-    def __init__(self, source="0", model="yolo11n.pt", enabled=True):
+    def __init__(self, source="auto", model="yolo11n.pt", enabled=True):
         self.source = int(source) if str(source).isdecimal() else source
         self.model_path = model
         self.enabled = enabled
@@ -187,6 +220,41 @@ class VisionEngine:
                     cv2.FONT_HERSHEY_SIMPLEX, .5, (150, 165, 176), 1, cv2.LINE_AA)
         self._publish(cv2, frame)
 
+    def _open_capture(self, cv2):
+        source = self.source
+        if platform == "linux":
+            if source == "auto":
+                sources = sorted(
+                    (path for path in Path("/dev").glob("video*") if path.name[5:].isdecimal()),
+                    key=lambda path: int(path.name[5:]),
+                )
+            elif isinstance(source, int):
+                sources = [Path(f"/dev/video{source}")]
+            elif str(source).startswith("/dev/"):
+                sources = [Path(source)]
+            else:
+                sources = None
+            if sources is not None:
+                for path in sources:
+                    if self.stop_event.is_set():
+                        break
+                    if not _is_v4l2_capture(path):
+                        continue
+                    capture = cv2.VideoCapture(str(path), cv2.CAP_V4L2)
+                    try:
+                        if capture.isOpened():
+                            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                            ok, frame = capture.read()
+                            if ok and frame is not None:
+                                return capture, frame
+                    except Exception:
+                        capture.release()
+                        raise
+                    capture.release()
+                return None, None
+        capture = cv2.VideoCapture(0 if source == "auto" else source)
+        return capture, None
+
     def _run(self):
         try:
             import cv2
@@ -209,20 +277,27 @@ class VisionEngine:
                 if capture is None or not capture.isOpened():
                     if capture is not None:
                         capture.release()
-                    capture = cv2.VideoCapture(self.source)
-                    if not capture.isOpened():
-                        self.snapshot = {**self.snapshot, "connected": False, "status": "Caméra indisponible, nouvelle tentative…", "target": None}
+                    capture, frame = self._open_capture(cv2)
+                    if capture is None or not capture.isOpened():
+                        status = "Aucun flux caméra accessible. Vérifier le branchement ou la source."
+                        self.snapshot = {**self.snapshot, "connected": False, "status": status, "target": None, "fps": None}
                         self._publish_status_frame(cv2, np, "CAMERA INDISPONIBLE", f"Source : {self.source}")
-                        sleep(2)
+                        self.stop_event.wait(2)
                         continue
-                    capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                ok, frame = capture.read()
-                if not ok or frame is None:
+                    if frame is None:
+                        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                else:
+                    frame = None
+                if frame is None:
+                    ok, frame = capture.read()
+                    if not ok:
+                        frame = None
+                if frame is None:
                     capture.release()
                     capture = None
-                    self.snapshot = {**self.snapshot, "connected": False, "status": "Lecture caméra interrompue, reconnexion…", "target": None}
+                    self.snapshot = {**self.snapshot, "connected": False, "status": "Lecture caméra interrompue, reconnexion…", "target": None, "fps": None}
                     self._publish_status_frame(cv2, np, "FLUX VIDEO INTERROMPU", f"Source : {self.source}")
-                    sleep(.5)
+                    self.stop_event.wait(.5)
                     continue
                 now = monotonic()
                 with self.settings_lock:

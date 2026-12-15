@@ -24,14 +24,18 @@ Par défaut, une erreur horizontale positive commande PAN dans le sens positif e
 ./launch_station.sh --tracking-deadband 0.15 --pan-gain 10 --tilt-gain 6
 ```
 
-La caméra `0` et le modèle `yolo11n.pt` sont utilisés par défaut. Le modèle doit déjà être présent sur la Pi ; il n'est pas inclus dans le dépôt.
+Par défaut, la station sélectionne automatiquement le premier périphérique V4L2 qui fournit une image. Le modèle par défaut est `yolo11n.pt` et doit déjà être présent sur la Pi. Pour sélectionner une autre source, passer `--camera` au script ou au module Python.
 
 ```bash
-python3 -m station_web --camera /dev/video0 --vision-model /chemin/yolo11n_ncnn_model
+python3 -m station_web --camera /dev/video2 --vision-model /chemin/yolo11n_ncnn_model
 python3 -m station_web --no-vision
 ```
 
+Si le panneau affiche « Aucun flux caméra accessible », vérifier sur la Pi que la caméra USB apparaît dans `lsusb` et `v4l2-ctl --list-devices`. Pour une caméra CSI, vérifier la détection du capteur avec `rpicam-hello --list-cameras`. Un capteur CSI géré uniquement par libcamera nécessite une source vidéo compatible OpenCV distincte.
+
 ## Commandes et batterie
+
+Pour dépanner la station avec une mesure ADS1115 basse, incohérente ou indisponible, lancer `./launch_station.sh --no-battery-protection`. Sur la Pi, l’option est aussi disponible avec `python3 -m station_web --no-battery-protection`. L’interface continue d’afficher l’état de la mesure. Les défauts batterie ne verrouillent plus les déplacements et le seuil bas ne déclenche plus de retour à l’origine ni de coupure des PWM. L’arrêt d’urgence et les limites PAN/TILT restent actifs. Un lancement sans cette option réactive la protection batterie.
 
 - **Arrêt d’urgence** interrompt le suivi et les mouvements, coupe les PWM de ZOOM, PAN et TILT, puis verrouille toutes les commandes. Le réarmement exige un redémarrage de l’application. Si l’interface ne confirme pas l’arrêt, couper physiquement l’alimentation des moteurs.
 - Gauche et droite commandent PAN par rapport à son zéro mécanique. La consigne et l’angle estimé au gyroscope sont affichés. La plage de référence est de −360° à +360° avec la marge d’arrêt du pilote. Quand un sens est bloqué, la flèche correspondante est désactivée et l’autre sens reste disponible.

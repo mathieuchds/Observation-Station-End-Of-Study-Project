@@ -164,12 +164,14 @@ def monitor_battery(station):
 def main():
     parser = argparse.ArgumentParser(description="Interface locale de pilotage de la station.")
     parser.add_argument("--simulate", action="store_true", help="simuler la batterie et les moteurs")
+    parser.add_argument("--no-battery-protection", action="store_true",
+                        help="afficher la mesure batterie sans bloquer les mouvements sur défaut ADS ou seuil bas")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--pan-speed", type=float, default=70, help="vitesse cible PAN en degrés par seconde")
     parser.add_argument("--pan-neutral-us", type=int)
     parser.add_argument("--pca-address", type=lambda value: int(value, 0), default=0x40)
     parser.add_argument("--gyro-address", type=lambda value: int(value, 0), default=0x68)
-    parser.add_argument("--camera", default="0", help="index caméra ou chemin vidéo")
+    parser.add_argument("--camera", default="auto", help="auto, index caméra, chemin ou URL vidéo")
     parser.add_argument("--vision-model", default="yolo11n.pt", help="modèle YOLO PT ou NCNN")
     parser.add_argument("--no-vision", action="store_true", help="désactiver caméra et inférence")
     parser.add_argument("--allowed-host", action="append", default=[], help=argparse.SUPPRESS)
@@ -186,7 +188,7 @@ def main():
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, interrupt)
 
-    options = {"pan_speed": args.pan_speed}
+    options = {"pan_speed": args.pan_speed, "battery_protection": not args.no_battery_protection}
     if args.simulate:
         controller_context = nullcontext(SimulatedController())
         options.update(simulated=True, read_battery=simulated_battery)
@@ -215,6 +217,8 @@ def main():
             tracker.start()
             worker = Thread(target=monitor_battery, args=(station,))
             worker.start()
+            if args.no_battery_protection:
+                print("Protection batterie désactivée pour ce lancement.", flush=True)
             print(f"Station sur http://localhost:{args.port}", flush=True)
             try:
                 server.serve_forever()

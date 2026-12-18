@@ -46,6 +46,7 @@ function render() {
   byId("vision-error").textContent = target
     ? `Erreur x ${number.format(target.error_x)} · y ${number.format(target.error_y)}`
     : "Erreur de centrage —";
+  byId("capture-status").textContent = vision?.capture?.status ?? "En attente d’une cible centrée";
   for (const radio of document.querySelectorAll('[name="control-mode"]')) {
     radio.checked = radio.value === (state?.control_mode ?? "manual");
     radio.disabled = !connected || Boolean(active);
@@ -113,8 +114,9 @@ function render() {
 }
 
 function initializeVision(vision) {
-  const container = byId("species");
+  const common = new Set(vision.common_species.map(String));
   for (const [id, name] of Object.entries(vision.species)) {
+    const container = byId(common.has(id) ? "species-common" : "species-other");
     const label = document.createElement("label");
     const input = document.createElement("input");
     input.type = "checkbox";
@@ -127,7 +129,8 @@ function initializeVision(vision) {
   const selected = new Set(settings.classes.split(","));
   for (const input of document.querySelectorAll('[name="class"]')) input.checked = selected.has(input.value);
   const form = byId("vision-settings");
-  for (const name of ["confidence", "priority", "yolo_fps", "image_size", "smooth", "switch_margin"]) {
+  for (const name of ["confidence", "priority", "yolo_fps", "image_size", "smooth", "switch_margin",
+    "crop_percent", "photo_count", "photo_interval"]) {
     form.elements[name].value = settings[name];
   }
   form.elements.moving_only.checked = settings.moving_only;
@@ -309,6 +312,9 @@ byId("vision-settings").addEventListener("submit", async (event) => {
     image_size: form.elements.image_size.valueAsNumber,
     smooth: form.elements.smooth.valueAsNumber,
     switch_margin: form.elements.switch_margin.valueAsNumber,
+    crop_percent: form.elements.crop_percent.valueAsNumber,
+    photo_count: form.elements.photo_count.valueAsNumber,
+    photo_interval: form.elements.photo_interval.valueAsNumber,
     moving_only: form.elements.moving_only.checked};
   try {
     const response = await fetch("/api/vision-settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});

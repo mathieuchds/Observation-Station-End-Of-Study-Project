@@ -44,6 +44,9 @@ SPECIES = {
     18: "Mouton", 19: "Vache", 20: "Éléphant", 21: "Ours", 22: "Zèbre",
     23: "Girafe",
 }
+COMMON_SPECIES = (14, 15, 16, 17, 18, 19)
+PHOTO_CENTER_TOLERANCE = 0.10
+PHOTO_CENTER_CONFIRMATIONS = 2
 DEFAULT_SETTINGS = {
     "classes": "14,15,16,17,18,19,20,21,22,23",
     "confidence": 0.25,
@@ -53,6 +56,9 @@ DEFAULT_SETTINGS = {
     "image_size": 320,
     "smooth": 0.45,
     "switch_margin": 0.15,
+    "crop_percent": 8.0,
+    "photo_count": 3,
+    "photo_interval": 1.0,
 }
 
 
@@ -70,6 +76,9 @@ def validate_settings(values):
     image_size = values["image_size"]
     smooth = values["smooth"]
     switch_margin = values["switch_margin"]
+    crop_percent = values["crop_percent"]
+    photo_count = values["photo_count"]
+    photo_interval = values["photo_interval"]
     if type(confidence) not in (int, float) or not 0.01 <= confidence <= 1:
         raise ValueError("Confiance invalide.")
     if type(yolo_fps) not in (int, float) or not 0.2 <= yolo_fps <= 30:
@@ -80,6 +89,12 @@ def validate_settings(values):
         raise ValueError("Lissage invalide.")
     if type(switch_margin) not in (int, float) or not 0 <= switch_margin <= 2:
         raise ValueError("Marge de changement invalide.")
+    if type(crop_percent) not in (int, float) or not 0 <= crop_percent <= 30:
+        raise ValueError("Recadrage inférieur invalide.")
+    if type(photo_count) is not int or not 1 <= photo_count <= 20:
+        raise ValueError("Nombre de prises invalide.")
+    if type(photo_interval) not in (int, float) or not 0.2 <= photo_interval <= 60:
+        raise ValueError("Intervalle entre les prises invalide.")
     if values["priority"] not in ("balanced", "confidence", "closest"):
         raise ValueError("Priorité invalide.")
     if type(values["moving_only"]) is not bool:
@@ -91,6 +106,8 @@ def validate_settings(values):
         "yolo_fps": float(yolo_fps),
         "smooth": float(smooth),
         "switch_margin": float(switch_margin),
+        "crop_percent": float(crop_percent),
+        "photo_interval": float(photo_interval),
     }
 
 
@@ -112,6 +129,11 @@ class VisionEngine:
         self._target_center = None
         self._target_class = None
         self._last_target_box = None
+        self._centered_confirmations = 0
+        self._photo_armed = True
+        self._photo_remaining = 0
+        self._next_photo_at = 0.0
+        self._capture_status = "En attente d'une cible centrée."
         self.snapshot = {
             "enabled": enabled,
             "connected": False,
@@ -120,7 +142,9 @@ class VisionEngine:
             "fps": None,
             "settings": dict(self.settings),
             "species": SPECIES,
+            "common_species": COMMON_SPECIES,
             "inference_sequence": 0,
+            "capture": {"status": self._capture_status, "remaining": 0},
         }
 
     def start(self):
@@ -143,7 +167,52 @@ class VisionEngine:
             self._target_center = None
             self._target_class = None
             self._last_target_box = None
+            self._reset_capture()
             self.snapshot = {**self.snapshot, "settings": dict(clean), "status": "Paramètres appliqués."}
+
+    def _reset_capture(self):
+        self._centered_confirmations = 0
+        self._photo_armed = True
+        self._photo_remaining = 0
+        self._next_photo_at = 0.0
+        self._capture_status = "En attente d'une cible centrée."
+
+    @staticmethod
+    def _crop_frame(frame, percent):
+        height = frame.shape[0]
+        cut = round(height * percent / 100)
+        if cut >= height - 2:
+            raise ValueError("Recadrage inférieur trop grand pour le flux caméra.")
+        return frame[:height - cut] if cut else frame
+
+    def _update_capture(self, target, settings, now):
+        centered = target is not None and abs(target["error_x"]) <= PHOTO_CENTER_TOLERANCE \
+            and abs(target["error_y"]) <= PHOTO_CENTER_TOLERANCE
+        if not centered:
+            self._centered_confirmations = 0
+            self._photo_armed = True
+            self._photo_remaining = 0
+            self._capture_status = "En attente d'une cible centrée."
+            return
+        self._centered_confirmations += 1
+        if self._photo_armed and self._centered_confirmations >= PHOTO_CENTER_CONFIRMATIONS:
+            self._photo_armed = False
+            self._photo_remaining = settings["photo_count"]
+            self._next_photo_at = now
+        if self._photo_remaining and now >= self._next_photo_at:
+            number = settings["photo_count"] - self._photo_remaining + 1
+            print(
+                f"PHOTO {number}/{settings['photo_count']} | {target['class_name']} | "
+                f"confiance {target['confidence']:.0%} | centrée ({target['error_x']:+.3f}, {target['error_y']:+.3f})",
+                flush=True,
+            )
+            self._photo_remaining -= 1
+            self._next_photo_at = now + settings["photo_interval"]
+            self._capture_status = f"Ordre photo {number}/{settings['photo_count']} envoyé."
+        elif self._photo_remaining:
+            self._capture_status = f"Série photo en cours · {self._photo_remaining} restante(s)."
+        else:
+            self._capture_status = "Série photo terminée · éloigner la cible du centre pour réarmer."
 
     def wait_jpeg(self, seen, timeout=2):
         with self.condition:
@@ -272,6 +341,9 @@ class VisionEngine:
         capture = None
         last_inference = 0.0
         last_frame = monotonic()
+        displayed_detections = []
+        displayed_selected = None
+        displayed_center = None
         try:
             while not self.stop_event.is_set():
                 if capture is None or not capture.isOpened():
@@ -302,6 +374,7 @@ class VisionEngine:
                 now = monotonic()
                 with self.settings_lock:
                     settings = dict(self.settings)
+                frame = self._crop_frame(frame, settings["crop_percent"])
                 target = self.snapshot.get("target")
                 if now - last_inference >= 1 / settings["yolo_fps"]:
                     classes = [int(value) for value in settings["classes"].split(",")]
@@ -315,21 +388,32 @@ class VisionEngine:
                                                float((x2 - x1) * (y2 - y1)), float(confidence), int(class_id)))
                     height, width = frame.shape[:2]
                     selected = self._select(detections, width, height, settings)
-                    for detection in detections:
-                        x1, y1, x2, y2, _, confidence, class_id = detection
-                        is_selected = selected is not None and detection is selected[0]
-                        color = (0, 255, 255) if is_selected else (180, 180, 180)
-                        cv2.rectangle(frame, (round(x1), round(y1)), (round(x2), round(y2)), color, 2 if is_selected else 1)
-                        cv2.putText(frame, f"{SPECIES[class_id]} {confidence:.0%}", (round(x1), max(18, round(y1) - 5)), 0, .5, color, 1)
                     if selected is not None:
                         _, center, _, target = selected
-                        camera_center = (width // 2, height // 2)
-                        point = tuple(map(round, center))
-                        cv2.drawMarker(frame, camera_center, (255, 255, 255), cv2.MARKER_CROSS, 18, 1)
-                        cv2.arrowedLine(frame, camera_center, point, (0, 255, 255), 2, tipLength=.15)
-                        cv2.circle(frame, point, 6, (0, 0, 255), -1)
+                        displayed_selected = selected[0]
+                        displayed_center = center
+                    else:
+                        target = None
+                        displayed_selected = None
+                        displayed_center = None
+                    displayed_detections = detections
+                    self._update_capture(target, settings, now)
                     last_inference = now
                     self.inference_sequence += 1
+                height, width = frame.shape[:2]
+                for detection in displayed_detections:
+                    x1, y1, x2, y2, _, confidence, class_id = detection
+                    is_selected = detection == displayed_selected
+                    color = (0, 255, 255) if is_selected else (180, 180, 180)
+                    cv2.rectangle(frame, (round(x1), round(y1)), (round(x2), round(y2)), color, 2 if is_selected else 1)
+                    cv2.putText(frame, f"{SPECIES[class_id]} {confidence:.0%}",
+                                (round(x1), max(18, round(y1) - 5)), 0, .5, color, 1)
+                camera_center = (width // 2, height // 2)
+                cv2.drawMarker(frame, camera_center, (255, 255, 255), cv2.MARKER_CROSS, 18, 1)
+                if displayed_center is not None:
+                    point = tuple(map(round, displayed_center))
+                    cv2.arrowedLine(frame, camera_center, point, (0, 255, 255), 2, tipLength=.15)
+                    cv2.circle(frame, point, 6, (0, 0, 255), -1)
                 elapsed = max(now - last_frame, 1e-6)
                 last_frame = now
                 self.snapshot = {
@@ -340,6 +424,7 @@ class VisionEngine:
                     "fps": round(1 / elapsed, 1),
                     "settings": settings,
                     "inference_sequence": self.inference_sequence,
+                    "capture": {"status": self._capture_status, "remaining": self._photo_remaining},
                 }
                 with self.condition:
                     self.condition.notify_all()

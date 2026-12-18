@@ -27,8 +27,8 @@
           <img id="video-stream" src="/video" alt="Flux vidéo annoté de la station">
         </div>
         <div class="vision-summary">
-          <strong id="vision-target">Aucune cible</strong>
-          <span class="quiet" id="vision-error">Erreur de centrage —</span>
+          <div><strong id="vision-target">Aucune cible</strong><span class="quiet" id="vision-error">Erreur de centrage —</span></div>
+          <span class="capture-status" id="capture-status">En attente d’une cible centrée</span>
         </div>
         <form id="vision-settings" class="vision-settings">
           <fieldset>
@@ -40,8 +40,13 @@
             <p class="quiet">Le mode automatique sélectionne une cible YOLO et commande PAN/TILT pour la maintenir au centre.</p>
           </fieldset>
           <fieldset>
-            <legend>Sujets détectés</legend>
-            <div class="species" id="species"></div>
+            <legend>Animaux courants</legend>
+            <p class="quiet setting-help">Présélection rapide pour les observations les plus probables.</p>
+            <div class="species" id="species-common"></div>
+            <details class="other-species">
+              <summary>Autres animaux et sujets</summary>
+              <div class="species" id="species-other"></div>
+            </details>
           </fieldset>
           <fieldset class="vision-grid">
             <legend>Paramètres automatiques</legend>
@@ -52,6 +57,12 @@
             <label>Lissage <input name="smooth" type="number" min="0.01" max="1" step="0.01" required></label>
             <label>Marge de changement <input name="switch_margin" type="number" min="0" max="2" step="0.05" required></label>
             <label class="check"><input name="moving_only" type="checkbox"> Cible mobile uniquement</label>
+          </fieldset>
+          <fieldset class="vision-grid">
+            <legend>Cadre et prises de vue</legend>
+            <label>Recadrage du bas (%) <input name="crop_percent" type="number" min="0" max="30" step="0.5" required></label>
+            <label>Photos par série <input name="photo_count" type="number" min="1" max="20" step="1" required></label>
+            <label>Intervalle photos (s) <input name="photo_interval" type="number" min="0.2" max="60" step="0.1" required></label>
           </fieldset>
           <button class="action" type="submit">Appliquer les paramètres</button>
           <p class="feedback" id="vision-feedback" role="status"></p>

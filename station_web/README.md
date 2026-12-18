@@ -17,6 +17,10 @@ Pour un essai sans Raspberry Pi, utiliser `./launch_station.sh --simulate`. Depu
 
 La page intègre le flux annoté YOLO et permet de choisir entre le pilotage manuel et le mode automatique. En automatique, une boucle proportionnelle transforme l'erreur normalisée de la cible en petites corrections PAN/TILT. Une zone morte de 10 % autour du centre évite les oscillations ; une seule correction est lancée par nouvelle inférence. Le retour en mode manuel interrompt le suivi. Les limites mécaniques et toutes les sécurités batterie restent actives.
 
+Le flux retire par défaut les 8 % inférieurs qui contiennent les informations incrustées par la caméra. YOLO, le repère blanc et les erreurs de centrage utilisent tous l'image recadrée : le centre affiché est donc le centre réel de la photo utile. Le pourcentage reste réglable dans les paramètres automatiques. Les boîtes de la dernière inférence sont conservées jusqu'à l'inférence suivante afin d'éviter leur clignotement.
+
+Lorsqu'une cible reste dans les 10 % centraux pendant deux inférences consécutives, la station imprime un ordre `PHOTO` dans le terminal. Par défaut, elle demande une série de 3 photos espacées d'une seconde. Le nombre et l'intervalle sont réglables dans l'interface. La série est annulée si la cible quitte le centre et ne se réarme qu'après une sortie du centre ou une disparition.
+
 Par défaut, une erreur horizontale positive commande PAN dans le sens positif et une cible située sous le centre diminue TILT. Selon le montage de la caméra, utiliser `--invert-pan` ou `--invert-tilt`. Les options `--tracking-deadband`, `--pan-gain` et `--tilt-gain` permettent d'ajuster la stabilité et la réactivité.
 
 ```bash

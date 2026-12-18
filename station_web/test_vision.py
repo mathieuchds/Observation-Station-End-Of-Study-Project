@@ -29,7 +29,8 @@ class VisionTest(TestCase):
         settings = validate_settings({**DEFAULT_SETTINGS, "photo_count": 5, "photo_interval": .5})
         self.assertEqual(settings["photo_count"], 5)
         self.assertEqual(settings["photo_interval"], .5)
-        for update in ({"photo_count": 0}, {"photo_interval": .1}, {"crop_percent": 31}):
+        for update in ({"photo_count": 0}, {"photo_interval": .1}, {"crop_percent": 31},
+                       {"field_of_view": 180}):
             with self.subTest(update=update), self.assertRaises(ValueError):
                 validate_settings({**DEFAULT_SETTINGS, **update})
 

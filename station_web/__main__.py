@@ -180,8 +180,7 @@ def main():
     parser.add_argument("--no-vision", action="store_true", help="désactiver caméra et inférence")
     parser.add_argument("--allowed-host", action="append", default=[], help=argparse.SUPPRESS)
     parser.add_argument("--tracking-deadband", type=float, default=.1, help="zone morte normalisée autour du centre")
-    parser.add_argument("--pan-gain", type=float, default=12, help="gain PAN en degrés pour une erreur normalisée de 1")
-    parser.add_argument("--tilt-gain", type=float, default=8, help="gain TILT en degrés pour une erreur normalisée de 1")
+    parser.add_argument("--tracking-gain", type=float, default=.75, help="gain angulaire du suivi entre 0 et 1")
     parser.add_argument("--invert-pan", action="store_true", help="inverser le sens du suivi PAN")
     parser.add_argument("--invert-tilt", action="store_true", help="inverser le sens du suivi TILT")
     args = parser.parse_args()
@@ -212,9 +211,9 @@ def main():
             vision = server.vision = VisionEngine(args.camera, args.vision_model, enabled=not args.no_vision)
             tracker = server.tracker = AutomaticTracker(
                 station, vision, deadband=args.tracking_deadband,
-                pan_gain=args.pan_gain, tilt_gain=args.tilt_gain,
+                gain=args.tracking_gain,
                 pan_sign=-1 if args.invert_pan else 1,
-                tilt_sign=1 if args.invert_tilt else -1,
+                tilt_sign=-1 if args.invert_tilt else 1,
             )
             server.control_mode = "manual"
             vision.start()

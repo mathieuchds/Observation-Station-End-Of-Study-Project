@@ -2,6 +2,7 @@ __main__.py
 control.py
 vision.py
 tracking.py
+geometry.py
 static/index.html
 static/style.css
 static/app.js

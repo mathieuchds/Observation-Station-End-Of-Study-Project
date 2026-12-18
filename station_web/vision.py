@@ -59,6 +59,7 @@ DEFAULT_SETTINGS = {
     "crop_percent": 8.0,
     "photo_count": 3,
     "photo_interval": 1.0,
+    "field_of_view": 60.0,
 }
 
 
@@ -79,6 +80,7 @@ def validate_settings(values):
     crop_percent = values["crop_percent"]
     photo_count = values["photo_count"]
     photo_interval = values["photo_interval"]
+    field_of_view = values["field_of_view"]
     if type(confidence) not in (int, float) or not 0.01 <= confidence <= 1:
         raise ValueError("Confiance invalide.")
     if type(yolo_fps) not in (int, float) or not 0.2 <= yolo_fps <= 30:
@@ -95,6 +97,8 @@ def validate_settings(values):
         raise ValueError("Nombre de prises invalide.")
     if type(photo_interval) not in (int, float) or not 0.2 <= photo_interval <= 60:
         raise ValueError("Intervalle entre les prises invalide.")
+    if type(field_of_view) not in (int, float) or not 1 <= field_of_view < 180:
+        raise ValueError("Champ de vision horizontal invalide.")
     if values["priority"] not in ("balanced", "confidence", "closest"):
         raise ValueError("Priorité invalide.")
     if type(values["moving_only"]) is not bool:
@@ -108,6 +112,7 @@ def validate_settings(values):
         "switch_margin": float(switch_margin),
         "crop_percent": float(crop_percent),
         "photo_interval": float(photo_interval),
+        "field_of_view": float(field_of_view),
     }
 
 
@@ -268,6 +273,11 @@ class VisionEngine:
             "confidence": round(confidence, 3),
             "error_x": round((center[0] - width / 2) / (width / 2), 3),
             "error_y": round((center[1] - height / 2) / (height / 2), 3),
+            "center_x": round(center[0], 3),
+            "center_y": round(center[1], 3),
+            "frame_width": width,
+            "frame_height": height,
+            "field_of_view": settings["field_of_view"],
         }
 
     def _publish(self, cv2, frame):

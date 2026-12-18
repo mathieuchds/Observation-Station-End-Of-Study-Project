@@ -15,17 +15,17 @@ Pour un essai sans Raspberry Pi, utiliser `./launch_station.sh --simulate`. Depu
 
 ## Vision et mode automatique
 
-La page intègre le flux annoté YOLO et permet de choisir entre le pilotage manuel et le mode automatique. En automatique, une boucle proportionnelle transforme l'erreur normalisée de la cible en petites corrections PAN/TILT. Une zone morte de 10 % autour du centre évite les oscillations ; une seule correction est lancée par nouvelle inférence. Le retour en mode manuel interrompt le suivi. Les limites mécaniques et toutes les sécurités batterie restent actives.
+La page intègre le flux annoté YOLO et permet de choisir entre le pilotage manuel et le mode automatique. En automatique, l'écart en pixels est converti en degrés à partir du FOV horizontal configuré. Le FOV vertical est déduit du ratio de l'image recadrée. La correction PAN est divisée par `max(abs(cos(tilt)), 0,2)`, puis un gain de 0,75 est appliqué aux deux axes. PAN est ramené dans `[-180°, 180°[` et TILT est borné à ±45° seulement après le calcul. Une zone morte de 10 % autour du centre évite les oscillations ; une seule correction est lancée par nouvelle inférence.
 
 Le flux retire par défaut les 8 % inférieurs qui contiennent les informations incrustées par la caméra. YOLO, le repère blanc et les erreurs de centrage utilisent tous l'image recadrée : le centre affiché est donc le centre réel de la photo utile. Le pourcentage reste réglable dans les paramètres automatiques. Les boîtes de la dernière inférence sont conservées jusqu'à l'inférence suivante afin d'éviter leur clignotement.
 
 Lorsqu'une cible reste dans les 10 % centraux pendant deux inférences consécutives, la station imprime un ordre `PHOTO` dans le terminal. Par défaut, elle demande une série de 3 photos espacées d'une seconde. Le nombre et l'intervalle sont réglables dans l'interface. La série est annulée si la cible quitte le centre et ne se réarme qu'après une sortie du centre ou une disparition.
 
-Par défaut, une erreur horizontale positive commande PAN dans le sens positif et une cible située sous le centre diminue TILT. Selon le montage de la caméra, utiliser `--invert-pan` ou `--invert-tilt`. Les options `--tracking-deadband`, `--pan-gain` et `--tilt-gain` permettent d'ajuster la stabilité et la réactivité.
+Le FOV horizontal est réglable dans **Cadre et prises de vue** ; la valeur initiale de 60° doit être remplacée par celle correspondant à l'objectif et à sa focale. Par défaut, une erreur horizontale positive commande PAN dans le sens positif et une cible située sous le centre diminue TILT. Selon le montage de la caméra, utiliser `--invert-pan` ou `--invert-tilt`. L'option `--tracking-gain` permet exceptionnellement d'ajuster le gain entre 0 et 1.
 
 ```bash
 ./launch_station.sh --invert-pan
-./launch_station.sh --tracking-deadband 0.15 --pan-gain 10 --tilt-gain 6
+./launch_station.sh --tracking-deadband 0.15 --tracking-gain 0.65
 ```
 
 Par défaut, la station sélectionne automatiquement le premier périphérique V4L2 qui fournit une image. Le modèle par défaut est `yolo11n.pt` et doit déjà être présent sur la Pi. Pour sélectionner une autre source, passer `--camera` au script ou au module Python.
@@ -39,7 +39,7 @@ Si le panneau affiche « Aucun flux caméra accessible », vérifier sur la Pi q
 
 ## Commandes et batterie
 
-Dans **Orientation → Vitesses et pas automatiques**, règle les vitesses PAN et TILT en °/s et les plafonds de correction par inférence en mode automatique. Les vitesses s’appliquent en manuel et en automatique pendant le lancement en cours. Le PAN utilise le gyroscope. La vitesse TILT cadence les consignes envoyées au servo. Les plafonds automatiques sont de 8° pour le PAN et 5° pour le TILT par défaut. La correction peut rester inférieure à ces plafonds selon l’erreur de centrage et les gains.
+Dans **Orientation → Vitesses des moteurs**, règle les vitesses PAN et TILT en °/s. Elles s’appliquent en manuel et en automatique pendant le lancement en cours. Le PAN utilise le gyroscope et la vitesse TILT cadence les consignes envoyées au servo. La correction angulaire automatique n'est plus bornée par un pas arbitraire : elle est recalculée depuis la position mesurée et la géométrie de l'image à chaque inférence.
 
 Pour dépanner la station avec une mesure ADS1115 basse, incohérente ou indisponible, lancer `./launch_station.sh --no-battery-protection`. Sur la Pi, l’option est aussi disponible avec `python3 -m station_web --no-battery-protection`. L’interface continue d’afficher l’état de la mesure. Les défauts batterie ne verrouillent plus les déplacements et le seuil bas ne déclenche plus de retour à l’origine ni de coupure des PWM. L’arrêt d’urgence et les limites PAN/TILT restent actifs. Un lancement sans cette option réactive la protection batterie.
 

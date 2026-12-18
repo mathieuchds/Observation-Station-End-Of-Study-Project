@@ -7,7 +7,7 @@ const number = new Intl.NumberFormat("fr-FR", {maximumFractionDigits: 1});
 const volts = new Intl.NumberFormat("fr-FR", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const forms = [...document.querySelectorAll("[data-action]")];
 const motionForm = byId("motion-settings");
-const motionFields = ["pan_speed", "tilt_speed", "max_pan_step", "max_tilt_step"];
+const motionFields = ["pan_speed", "tilt_speed"];
 const maxBatch = 3;
 const maxPending = 12;
 let state = null;
@@ -130,7 +130,7 @@ function initializeVision(vision) {
   for (const input of document.querySelectorAll('[name="class"]')) input.checked = selected.has(input.value);
   const form = byId("vision-settings");
   for (const name of ["confidence", "priority", "yolo_fps", "image_size", "smooth", "switch_margin",
-    "crop_percent", "photo_count", "photo_interval"]) {
+    "field_of_view", "crop_percent", "photo_count", "photo_interval"]) {
     form.elements[name].value = settings[name];
   }
   form.elements.moving_only.checked = settings.moving_only;
@@ -312,6 +312,7 @@ byId("vision-settings").addEventListener("submit", async (event) => {
     image_size: form.elements.image_size.valueAsNumber,
     smooth: form.elements.smooth.valueAsNumber,
     switch_margin: form.elements.switch_margin.valueAsNumber,
+    field_of_view: form.elements.field_of_view.valueAsNumber,
     crop_percent: form.elements.crop_percent.valueAsNumber,
     photo_count: form.elements.photo_count.valueAsNumber,
     photo_interval: form.elements.photo_interval.valueAsNumber,

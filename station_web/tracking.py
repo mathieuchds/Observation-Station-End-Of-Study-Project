@@ -5,21 +5,17 @@ from threading import Event, Thread
 
 
 class AutomaticTracker:
-    def __init__(self, station, vision, *, deadband=.1, pan_gain=12, tilt_gain=8,
-                 max_pan_step=None, max_tilt_step=None, pan_sign=1, tilt_sign=-1):
-        steps = [step for step in (max_pan_step, max_tilt_step) if step is not None]
-        values = (deadband, pan_gain, tilt_gain, *steps)
+    def __init__(self, station, vision, *, deadband=.1, gain=.75, pan_sign=1, tilt_sign=1):
+        values = (deadband, gain)
         if any(not isfinite(value) for value in values) or not 0 <= deadband < 1:
             raise ValueError("Paramètres de suivi automatique invalides.")
-        if min(pan_gain, tilt_gain, *steps) <= 0:
-            raise ValueError("Les gains et pas du suivi doivent être positifs.")
+        if not 0 < gain <= 1:
+            raise ValueError("Le gain du suivi doit être compris entre 0 et 1.")
         if pan_sign not in (-1, 1) or tilt_sign not in (-1, 1):
             raise ValueError("Le sens des axes doit valoir -1 ou 1.")
         self.station = station
         self.vision = vision
-        self.options = dict(deadband=deadband, pan_gain=pan_gain, tilt_gain=tilt_gain,
-                            max_pan_step=max_pan_step, max_tilt_step=max_tilt_step,
-                            pan_sign=pan_sign, tilt_sign=tilt_sign)
+        self.options = dict(deadband=deadband, gain=gain, pan_sign=pan_sign, tilt_sign=tilt_sign)
         self.stop_event = Event()
         self.enabled = Event()
         self.last_sequence = -1
@@ -65,4 +61,7 @@ class AutomaticTracker:
                 self.last_sequence = sequence
             if target is None or not self.is_enabled():
                 continue
-            self.station.track(target["error_x"], target["error_y"], active=self.is_enabled, **self.options)
+            self.station.track(
+                target["center_x"], target["center_y"], target["frame_width"], target["frame_height"],
+                target["field_of_view"], active=self.is_enabled, **self.options,
+            )

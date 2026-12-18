@@ -17,6 +17,7 @@ from station_controller.battery import (
     read_battery_measurement,
 )
 from station_controller.station import park_after_low_battery
+from .geometry import nearest_equivalent, tracking_target, wrap_angle
 
 
 PAN_STEP = 10
@@ -26,8 +27,6 @@ DEFAULT_TILT_CENTER = MAX_ANGLE / 2
 TILT_LIMIT = 45
 TILT_COMMAND_INTERVAL = 0.05
 DEFAULT_TILT_SPEED = 90
-DEFAULT_MAX_PAN_STEP = 8
-DEFAULT_MAX_TILT_STEP = 5
 FULL_VOLTAGE = 8.4
 BATTERY_INTERVAL = 5
 DIRECTIONS = {"left": (Servo.PAN, -1), "right": (Servo.PAN, 1),
@@ -58,7 +57,6 @@ class Station:
         self.battery_protection = battery_protection
         self.motion_settings = {
             "pan_speed": pan_speed, "tilt_speed": DEFAULT_TILT_SPEED,
-            "max_pan_step": DEFAULT_MAX_PAN_STEP, "max_tilt_step": DEFAULT_MAX_TILT_STEP,
         }
         self.tilt_center_file = tilt_center_file
         self.tilt_center = DEFAULT_TILT_CENTER if tilt_center_file is None else load_tilt_center(tilt_center_file)
@@ -154,15 +152,11 @@ class Station:
 
     def update_motion_settings(self, values):
         if values.keys() != self.motion_settings.keys():
-            raise ValueError("Les quatre réglages de mouvement sont requis.")
+            raise ValueError("Les deux réglages de vitesse sont requis.")
         if not valid_angle(values["pan_speed"], 0, float_info.max) or values["pan_speed"] == 0:
             raise ValueError("La vitesse PAN doit être finie et strictement positive.")
         if not valid_angle(values["tilt_speed"], 5, 180):
             raise ValueError("Indiquer une vitesse TILT comprise entre 5 et 180 °/s.")
-        if not valid_angle(values["max_pan_step"], .1, PAN_LIMIT_DEG):
-            raise ValueError(f"Indiquer un pas automatique PAN entre 0,1° et {PAN_LIMIT_DEG:g}°.")
-        if not valid_angle(values["max_tilt_step"], .1, TILT_LIMIT):
-            raise ValueError(f"Indiquer un pas automatique TILT entre 0,1° et {TILT_LIMIT:g}°.")
         self.motion_settings = dict(values)
 
     def _finish_fault(self):
@@ -295,41 +289,40 @@ class Station:
             return self._command(self._set_tilt, angle)
         raise ValueError("Indiquer une consigne PAN entre −360° et +360° ou TILT entre −45° et +45°.")
 
-    def track(self, error_x, error_y, *, deadband=.1, pan_gain=12, tilt_gain=8,
-              max_pan_step=None, max_tilt_step=None, pan_sign=1, tilt_sign=-1,
-              active=lambda: True):
-        """Corrige l'orientation depuis une erreur image normalisée entre -1 et 1."""
-        settings = self.motion_settings
-        max_pan_step = settings["max_pan_step"] if max_pan_step is None else max_pan_step
-        max_tilt_step = settings["max_tilt_step"] if max_tilt_step is None else max_tilt_step
-        values = (error_x, error_y, deadband, pan_gain, tilt_gain, max_pan_step, max_tilt_step)
-        if any(type(value) not in (int, float) or not isfinite(value) for value in values):
-            raise ValueError("Paramètres de suivi invalides.")
-        if not -1 <= error_x <= 1 or not -1 <= error_y <= 1 or not 0 <= deadband < 1:
-            raise ValueError("Erreur de suivi ou zone morte invalide.")
-        if min(pan_gain, tilt_gain, max_pan_step, max_tilt_step) <= 0 or pan_sign not in (-1, 1) or tilt_sign not in (-1, 1):
-            raise ValueError("Gain, pas maximal ou sens de suivi invalide.")
+    def track(self, x, y, width, height, field_of_view, *, deadband=.1, gain=.75,
+              pan_sign=1, tilt_sign=1, active=lambda: True):
+        """Calcule en degrés réels puis commande PAN/TILT indépendamment."""
         return self._command(
-            self._track, error_x, error_y, deadband, pan_gain, tilt_gain,
-            max_pan_step, max_tilt_step, pan_sign, tilt_sign, active,
+            self._track, x, y, width, height, field_of_view,
+            deadband, gain, pan_sign, tilt_sign, active,
         )
 
-    def _track(self, error_x, error_y, deadband, pan_gain, tilt_gain,
-               max_pan_step, max_tilt_step, pan_sign, tilt_sign, active):
+    def _track(self, x, y, width, height, field_of_view,
+               deadband, gain, pan_sign, tilt_sign, active):
         corrections = []
-        if abs(error_x) > deadband and self.pan is not None and active():
-            correction = pan_sign * max(-max_pan_step, min(max_pan_step, pan_gain * error_x))
-            target = max(-PAN_LIMIT_DEG, min(PAN_LIMIT_DEG, self.pan_target + correction))
-            self._set_pan(target, monitor=active)
+        if self.pan is None or self.tilt is None:
+            self.message = "Suivi impossible : position PAN ou TILT inconnue."
+            return
+        target = tracking_target(
+            pan=wrap_angle(self.pan.angle), tilt=self.tilt,
+            x=x, y=y, width=width, height=height, horizontal_fov=field_of_view,
+            gain=gain, deadband=deadband, pan_sign=pan_sign, tilt_sign=tilt_sign,
+        )
+        if target.delta_pan and active():
+            physical_pan = nearest_equivalent(
+                target.pan, self.pan.angle, -PAN_LIMIT_DEG, PAN_LIMIT_DEG,
+            )
+            self._set_pan(physical_pan, monitor=active)
             corrections.append("PAN")
-        if abs(error_y) > deadband and self.tilt is not None and active():
-            correction = tilt_sign * max(-max_tilt_step, min(max_tilt_step, tilt_gain * error_y))
-            self._set_tilt(max(-TILT_LIMIT, min(TILT_LIMIT, self.tilt + correction)), monitor=active)
+        if target.delta_tilt and target.tilt != self.tilt and active():
+            self._set_tilt(target.tilt, monitor=active)
             corrections.append("TILT")
         if not corrections:
-            self.message = "Cible centrée." if abs(error_x) <= deadband and abs(error_y) <= deadband else "Suivi bloqué par une limite ou un axe inconnu."
+            self.message = "Cible centrée."
         elif active():
             self.message = f"Suivi automatique : correction {'/'.join(corrections)}."
+            if target.tilt_clamped:
+                self.message += " TILT limité mécaniquement ; correction PAN conservée."
 
     def set_tilt_center(self, center):
         if not valid_angle(center, TILT_LIMIT, MAX_ANGLE - TILT_LIMIT):

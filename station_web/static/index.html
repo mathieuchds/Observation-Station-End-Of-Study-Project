@@ -60,6 +60,7 @@
           </fieldset>
           <fieldset class="vision-grid">
             <legend>Cadre et prises de vue</legend>
+            <label>FOV horizontal (°) <input name="field_of_view" type="number" min="1" max="179" step="0.1" required></label>
             <label>Recadrage du bas (%) <input name="crop_percent" type="number" min="0" max="30" step="0.5" required></label>
             <label>Photos par série <input name="photo_count" type="number" min="1" max="20" step="1" required></label>
             <label>Intervalle photos (s) <input name="photo_interval" type="number" min="0.2" max="60" step="0.1" required></label>
@@ -108,13 +109,11 @@
             </form>
             <button class="action" id="reset" type="button" disabled>Orientation de base</button>
             <details>
-              <summary>Vitesses et pas automatiques</summary>
+              <summary>Vitesses des moteurs</summary>
               <form id="motion-settings" class="angle-form">
                 <fieldset class="vision-grid" disabled>
                   <label>Vitesse PAN (°/s) <input name="pan_speed" type="number" step="any" min="0" required></label>
                   <label>Vitesse TILT (°/s) <input name="tilt_speed" type="number" step="any" min="5" max="180" required></label>
-                  <label>Pas max. PAN en auto (°) <input name="max_pan_step" type="number" step="any" min="0.1" max="360" required></label>
-                  <label>Pas max. TILT en auto (°) <input name="max_tilt_step" type="number" step="any" min="0.1" max="45" required></label>
                   <button class="action" type="submit">Appliquer</button>
                 </fieldset>
                 <small id="motion-feedback" role="status"></small>

@@ -18,7 +18,7 @@ class PanPositionTest(TestCase):
         self.enterContext(patch.object(Servo.PAN, "angle", None))
         folder = Path(self.enterContext(TemporaryDirectory()))
         gyro = Mock()
-        gyro.calibrate.return_value = 0.0
+        gyro.calibrate.return_value = pan.GyroCalibration(0.0)
         gyro.rate.side_effect = lambda: self.rate
         self.guard = pan.PanGuard(gyro, folder / "pan.json")
         self.guard.reference(self.stop)
@@ -44,6 +44,56 @@ class PanPositionTest(TestCase):
         self.assertIs(self.controller.set_angle(Servo.PAN, 0), pan.PanResult.TERMINE)
         self.assertLessEqual(abs(Servo.PAN.angle), pan.TARGET_TOLERANCE_DEG)
         self.assertEqual(self.rate, 0.0)
+
+    def test_lectures_manquees_conservent_le_repere(self):
+        missed = 0
+
+        def rate():
+            nonlocal missed
+            if self.rate and missed < 2:
+                missed += 1
+                raise OSError("Lecture I²C manquée.")
+            return self.rate
+
+        self.guard.gyro.rate.side_effect = rate
+        self.assertIs(self.controller.set_angle(Servo.PAN, 30), pan.PanResult.TERMINE)
+        self.assertEqual(missed, 2)
+        self.assertAlmostEqual(self.guard.state().angle, 30, delta=pan.TARGET_TOLERANCE_DEG)
+        self.assertEqual(self.rate, 0)
+
+    def test_coupure_prolongee_coupe_pwm_et_invalide_le_repere(self):
+        def rate():
+            if self.rate:
+                raise OSError("Gyroscope déconnecté.")
+            return 0
+
+        self.guard.gyro.rate.side_effect = rate
+        with self.assertRaisesRegex(OSError, "Gyroscope déconnecté"):
+            self.controller.set_angle(Servo.PAN, 30)
+        self.assertEqual(self.rate, 0)
+        with self.assertRaisesRegex(RuntimeError, "pan-reference"):
+            self.guard.state()
+        invalid = json.loads(self.guard.state_file.read_text(encoding="utf-8"))
+        self.assertIn("Gyroscope déconnecté", invalid["reason"])
+
+    def test_echec_de_calibration_avant_depart_conserve_le_repere(self):
+        self.controller.reference_pan(12)
+        self.guard.gyro.calibrate.side_effect = OSError("Gyroscope indisponible.")
+        with self.assertRaises(OSError):
+            self.controller.set_angle(Servo.PAN, 30)
+        self.assertEqual(self.guard.state().angle, 12)
+        self.controller._set_output.assert_not_called()
+
+    def test_jeu_pendant_la_calibration_est_integre_sans_refuser_le_depart(self):
+        gyro = pan.MPU6050(Mock(), 0x68)
+        with patch.object(gyro, "initialize"), patch.object(gyro, "rate", side_effect=[0] * 5 + [12] * 3 + [0] * 7):
+            calibration = gyro.calibrate()
+        self.assertAlmostEqual(calibration.drift, .72)
+        self.guard.gyro.calibrate.return_value = calibration
+        self.assertIs(self.controller.set_angle(Servo.PAN, 45), pan.PanResult.TERMINE)
+        self.assertLessEqual(abs(self.guard.state().angle - 45), pan.TARGET_TOLERANCE_DEG)
+        self.guard.run(1, .2, Mock(), self.stop, brake=self.stop, monitor=lambda: False)
+        self.assertAlmostEqual(self.guard.state().angle, Servo.PAN.angle + .72)
 
     def test_demarrage_retarde_confirme_par_le_gyroscope(self):
         fraction = 0.0
@@ -326,3 +376,19 @@ class PanPositionTest(TestCase):
         controller._device = Mock()
         controller.center_tilt()
         controller._device.write_i2c_block_data.assert_called_once_with(0x40, 0x36, [0, 0, 0x33, 1])
+
+    def test_pan_tilt_gpio_sans_ecriture_pca(self):
+        controller = ServoController(gpio_pwm=True, pan_neutral_us=1505)
+        controller._device = Mock()
+        pwm = Mock()
+        controller.gpio_pwm = pwm
+        with patch.object(controller, "_lock_bus"):
+            controller._set_output(Servo.PAN, 0)
+            controller.center_tilt()
+            controller.stop(Servo.PAN)
+        self.assertEqual(pwm.set_pulse.call_args_list[0], call(0, 1505))
+        channel, width_us = pwm.set_pulse.call_args_list[1].args
+        self.assertEqual(channel, 1)
+        self.assertAlmostEqual(width_us, 1292, delta=2)
+        pwm.stop.assert_called_once_with(0)
+        self.assertEqual(controller._device.mock_calls, [])

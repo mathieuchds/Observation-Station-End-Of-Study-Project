@@ -48,6 +48,16 @@ def load_tilt_center(path):
     return center
 
 
+def validate_motion_settings(values):
+    if values.keys() != {"pan_speed", "tilt_speed"}:
+        raise ValueError("Les deux réglages de vitesse sont requis.")
+    if not valid_angle(values["pan_speed"], 0, float_info.max) or values["pan_speed"] == 0:
+        raise ValueError("La vitesse PAN doit être finie et strictement positive.")
+    if not valid_angle(values["tilt_speed"], 5, 180):
+        raise ValueError("Indiquer une vitesse TILT comprise entre 5 et 180 °/s.")
+    return dict(values)
+
+
 class Station:
     def __init__(self, controller, *, simulated=False, read_battery=read_battery_measurement,
                  pan_speed=70, tilt_center_file=None, battery_protection=True):
@@ -58,6 +68,7 @@ class Station:
         self.motion_settings = {
             "pan_speed": pan_speed, "tilt_speed": DEFAULT_TILT_SPEED,
         }
+        self._motion_settings_lock = Lock()
         self.tilt_center_file = tilt_center_file
         self.tilt_center = DEFAULT_TILT_CENTER if tilt_center_file is None else load_tilt_center(tilt_center_file)
         self.halt = Event()
@@ -150,14 +161,25 @@ class Station:
             return self._measure(force=force)
         return not self.halt.is_set() and self.fault is None
 
-    def update_motion_settings(self, values):
-        if values.keys() != self.motion_settings.keys():
-            raise ValueError("Les deux réglages de vitesse sont requis.")
-        if not valid_angle(values["pan_speed"], 0, float_info.max) or values["pan_speed"] == 0:
-            raise ValueError("La vitesse PAN doit être finie et strictement positive.")
-        if not valid_angle(values["tilt_speed"], 5, 180):
-            raise ValueError("Indiquer une vitesse TILT comprise entre 5 et 180 °/s.")
-        self.motion_settings = dict(values)
+    def update_motion_settings(self, values, *, persist=None):
+        clean = validate_motion_settings(values)
+        with self._motion_settings_lock:
+            if persist is not None:
+                persist(clean)
+            self.motion_settings = clean
+
+    def pan_diagnostics(self):
+        if self.simulated:
+            return "Gyroscope simulé."
+        if not self.operation.acquire(blocking=False):
+            return "Bus réservé par une commande de la station."
+        try:
+            identity = self.controller.gyro_identity()
+            return f"Gyroscope I²C {self.controller.gyro_address:#04x} · WHO_AM_I={identity:#04x}"
+        except HARDWARE_ERRORS as exc:
+            return f"Gyroscope I²C {self.controller.gyro_address:#04x} indisponible · {exc}"
+        finally:
+            self.operation.release()
 
     def _finish_fault(self):
         if self.fault is None or self.fault_handled:
@@ -334,6 +356,27 @@ class Station:
             return
         self.tilt_center = center
         self.message = f"TILT recentré à {center:g}° réels."
+        self._save_tilt_center()
+
+    def reference_tilt(self, angle):
+        if not valid_angle(angle, -TILT_LIMIT, TILT_LIMIT):
+            raise ValueError("Indiquer un angle TILT entre −45° et +45°.")
+        return self._command(self._reference_tilt, angle)
+
+    def _reference_tilt(self, angle):
+        if self.tilt is None:
+            self.message = "Consigne servo inconnue. Utiliser Orientation de base avant de référencer TILT."
+            return
+        center = self.tilt_center + self.tilt - angle
+        if not valid_angle(center, TILT_LIMIT, MAX_ANGLE - TILT_LIMIT):
+            self.message = "Angle incompatible avec un centre servo entre 45° et 135°."
+            return
+        self.tilt_center = center
+        self.tilt = angle
+        self.message = f"Angle actuel de TILT enregistré à {angle:+g}°."
+        self._save_tilt_center()
+
+    def _save_tilt_center(self):
         path = self.tilt_center_file
         if path is None:
             return
@@ -342,7 +385,7 @@ class Station:
             with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
                 temporary = Path(output.name)
                 try:
-                    output.write(f"{center}\n")
+                    output.write(f"{self.tilt_center}\n")
                     output.flush()
                     temporary.replace(path)
                 finally:

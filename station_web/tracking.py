@@ -1,11 +1,12 @@
 """Boucle d'asservissement PAN/TILT pilotée par les erreurs YOLO."""
 
-from math import isfinite
+from math import hypot, isfinite
 from threading import Event, Thread
 
 
 class AutomaticTracker:
-    def __init__(self, station, vision, *, deadband=.1, gain=.75, pan_sign=1, tilt_sign=1):
+    def __init__(self, station, vision, *, deadband=.1, gain=.75, pan_sign=1, tilt_sign=1,
+                 pause=lambda: False):
         values = (deadband, gain)
         if any(not isfinite(value) for value in values) or not 0 <= deadband < 1:
             raise ValueError("Paramètres de suivi automatique invalides.")
@@ -15,6 +16,7 @@ class AutomaticTracker:
             raise ValueError("Le sens des axes doit valoir -1 ou 1.")
         self.station = station
         self.vision = vision
+        self.pause = pause
         self.options = dict(deadband=deadband, gain=gain, pan_sign=pan_sign, tilt_sign=tilt_sign)
         self.stop_event = Event()
         self.enabled = Event()
@@ -42,6 +44,9 @@ class AutomaticTracker:
     def is_enabled(self):
         return self.enabled.is_set() and not self.stop_event.is_set() and not self.station.halt.is_set()
 
+    def can_track(self):
+        return self.is_enabled() and not self.pause()
+
     def _run(self):
         while not self.stop_event.is_set():
             with self.vision.condition:
@@ -56,12 +61,21 @@ class AutomaticTracker:
                     return
                 if not self.enabled.is_set():
                     continue
-                sequence = self.vision.snapshot.get("inference_sequence", -1)
-                target = self.vision.snapshot.get("target")
+                snapshot = self.vision.snapshot
+                sequence = snapshot.get("inference_sequence", -1)
+                if sequence == self.last_sequence:
+                    continue
+                target = snapshot.get("target")
                 self.last_sequence = sequence
-            if target is None or not self.is_enabled():
+            if target is None or not self.can_track():
                 continue
+            width, height = target["frame_width"], target["frame_height"]
+            options = self.options.copy()
+            radius = snapshot.get("capture", {}).get("next_radius")
+            if radius is not None:
+                # La diagonale de la zone morte doit rester dans le cercle visé.
+                options["deadband"] = min(options["deadband"], radius / 100 * height / hypot(width, height))
             self.station.track(
-                target["center_x"], target["center_y"], target["frame_width"], target["frame_height"],
-                target["field_of_view"], active=self.is_enabled, **self.options,
+                target["center_x"], target["center_y"], width, height,
+                target["field_of_view"], active=self.can_track, **options,
             )

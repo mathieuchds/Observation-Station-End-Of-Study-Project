@@ -30,12 +30,12 @@ def main() -> int:
         signal.signal(signum, interrupt)
     try:
         with ServoController(address=args.pca_address, gyro_address=args.gyro_address,
-                             pan_neutral_us=args.pan_neutral_us) as controller:
+                             pan_neutral_us=args.pan_neutral_us, gpio_pwm=True) as controller:
             pulse_us = controller.run_pan_timed_untracked(
                 args.vitesse, direction, duration=args.duree, hold_neutral=args.neutral,
             )
         if pulse_us is not None:
-            print(f"PAN : PWM confirmé par le PCA9685, largeur estimée {pulse_us:.1f} µs.", flush=True)
+            print(f"PAN sur GPIO12, impulsion programmée de {pulse_us:.1f} µs.", flush=True)
         print("PAN : PWM coupé.", flush=True)
         return 0
     except KeyboardInterrupt as exc:

@@ -42,7 +42,7 @@ def main(*, motor_test: bool = False) -> int:
         signal.signal(signum, interrupt)
     try:
         with ServoController(address=args.pca_address, gyro_address=args.gyro_address,
-                             pan_neutral_us=args.pan_neutral_us) as controller:
+                             pan_neutral_us=args.pan_neutral_us, gpio_pwm=True) as controller:
             return run_station(controller, sys.stdin.fileno(), interval=args.interval,
                                motor_test=motor_test,
                                motor_speed=args.speed,

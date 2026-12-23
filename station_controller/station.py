@@ -40,7 +40,8 @@ def park_after_low_battery(controller: ServoController, *, tilt_center: float | 
         controller.center_tilt()
     else:
         controller.set_angle(Servo.TILT, tilt_center)
-    controller.initialize_zoom()
+    if controller.zoom_available:
+        controller.initialize_zoom()
     try:
         result = controller.set_angle(Servo.PAN, 0)
     except (OSError, RuntimeError) as exc:
@@ -66,7 +67,7 @@ def run_station(controller: ServoController, stdin_fd: int, *,
         if speed is not None and (not isfinite(speed) or speed <= 0):
             raise ValueError("Indiquez une vitesse finie et strictement positive.")
 
-    controller.check()
+    controller.check_outputs()
     for servo in Servo:
         controller.stop(servo)
     if battery_check is None:
@@ -101,7 +102,7 @@ def run_station(controller: ServoController, stdin_fd: int, *,
             print("Positions initiales commandées. Ctrl+C pour arrêter.", flush=True)
     elif center_tilt:
         controller.center_tilt()
-        print(f"TILT, canal {Servo.TILT.value}, consigne 90° : {controller.output_status(Servo.TILT)}. "
+        print(f"TILT à 90° — {controller.output_status(Servo.TILT)}. "
               "Ctrl+C pour arrêter.", flush=True)
     elif init_zoom:
         controller.initialize_zoom()
@@ -138,6 +139,9 @@ def run_station(controller: ServoController, stdin_fd: int, *,
                     angle = float("nan")
                 if not low <= angle <= high:
                     print(f"{servo.name} : tapez {fields[0].decode()} suivi d’un angle de {low:g} à {high:g}°.", flush=True)
+                    continue
+                if servo is Servo.ZOOM and not controller.zoom_available:
+                    print("ZOOM indisponible sur le PCA9685.", flush=True)
                     continue
                 if servo is Servo.PAN:
                     result = controller.set_angle(servo, angle, monitor=monitor_battery, pan_speed_dps=motor_speed)

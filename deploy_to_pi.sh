@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-remote=guma@100.109.194.50
+remote=${STATION_PI_REMOTE:-gumapi@gumapi.local}
 ssh_command='ssh -i ~/.ssh/gumapi5_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8'
 rsync_options=(--times --perms --mkpath --delay-updates --itemize-changes)
 

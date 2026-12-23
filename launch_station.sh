@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+remote=${STATION_PI_REMOTE:-gumapi@gumapi.local}
 port=8000
 simulate=false
 vision_model=yolo11n.pt
@@ -15,7 +16,7 @@ station_flags=()
 browser_host=127.0.0.1
 
 usage() {
-    printf 'Usage : %s [--port PORT] [--camera SOURCE] [--vision-model CHEMIN] [--tracking-deadband VALEUR] [--tracking-gain VALEUR] [--invert-pan] [--invert-tilt] [--no-battery-protection] [--simulate]\n' "${0##*/}"
+    printf 'Usage : %s [--port PORT] [--camera SOURCE] [--vision-model CHEMIN] [--tracking-deadband VALEUR] [--tracking-gain VALEUR] [--invert-pan] [--invert-tilt] [--remote-active-low] [--no-battery-protection] [--simulate]\n' "${0##*/}"
     printf 'Déploie la station, lance la webapp sur la Pi et ouvre un tunnel vers localhost.\n'
     printf 'Le mode --simulate lance la webapp directement sur ce PC.\n'
     printf 'Exécuter ./setup_pi.sh une fois avant le premier lancement sur la Pi.\n'
@@ -34,6 +35,7 @@ while (( $# > 0 )); do
         --simulate) simulate=true ;;
         --invert-pan) invert_pan=true ;;
         --invert-tilt) invert_tilt=true ;;
+        --remote-active-low) station_flags+=(--remote-active-low) ;;
         --no-battery-protection) station_flags+=(--no-battery-protection) ;;
         --tracking-deadband|--tracking-gain)
             if (( $# < 2 )); then
@@ -92,7 +94,7 @@ fi
 
 ./deploy_to_pi.sh servomotor_monitoring station_controller station_web
 if ! ssh -i ~/.ssh/gumapi5_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 \
-    guma@100.109.194.50 "test -x '$remote_python' && '$remote_python' -c 'import cv2, smbus2, ultralytics'"; then
+    "$remote" "test -x '$remote_python' && '$remote_python' -c 'import cv2, smbus2, ultralytics'"; then
     printf 'Environnement Python absent ou incomplet sur la Pi. Exécuter d’abord ./setup_pi.sh.\n' >&2
     exit 1
 fi
@@ -100,5 +102,5 @@ printf 'Ouverture du tunnel. Ouvrir http://%s:%s lorsque la station confirme son
 printf 'Garder ce terminal ouvert. Ctrl+C arrête la webapp et le tunnel.\n'
 exec ssh -tt -i ~/.ssh/gumapi5_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 \
     -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
-    -L "$browser_host:$port:127.0.0.1:$port" guma@100.109.194.50 \
+    -L "$browser_host:$port:127.0.0.1:$port" "$remote" \
     "exec '$remote_python' -m station_web --port '$port' --allowed-host '$browser_host' --camera '$camera' --vision-model '$vision_model' --tracking-deadband '$tracking_deadband' --tracking-gain '$tracking_gain' $($invert_pan && printf %s --invert-pan) $($invert_tilt && printf %s --invert-tilt) ${station_flags[*]}"

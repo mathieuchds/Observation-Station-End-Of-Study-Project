@@ -11,7 +11,7 @@ from .servo import MAX_ANGLE, Direction, Servo, ServoController
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Piloter et diagnostiquer trois servos sur un PCA9685.")
+    parser = argparse.ArgumentParser(description="Piloter PAN/TILT par GPIO et ZOOM par PCA9685.")
     parser.add_argument("--bus", type=int, default=1, help="numéro du bus I²C (défaut 1)")
     parser.add_argument("--address", type=lambda value: int(value, 0), default=0x40,
                         help="adresse I²C individuelle (défaut 0x40)")
@@ -19,7 +19,7 @@ def main() -> int:
                         help="adresse I²C du MPU6050 (défaut 0x68)")
     parser.add_argument("--pan-neutral-us", type=int, help="impulsion neutre de PAN en µs (défaut 1500)")
     commands = parser.add_subparsers(dest="command", required=True)
-    check = commands.add_parser("check", help="vérifier la réponse I²C sans modifier les sorties")
+    check = commands.add_parser("check", help="vérifier les sorties PWM en lecture seule")
     check.add_argument("--addresses", action="store_true", help="afficher les adresses de groupe du PCA9685")
     status = commands.add_parser("status", help="lire le PWM programmé sur chaque canal")
     status.add_argument("--watch", action="store_true", help="relire les canaux toutes les 250 ms")
@@ -53,18 +53,20 @@ def main() -> int:
 
     try:
         with ServoController(bus=args.bus, address=args.address, gyro_address=args.gyro_address,
-                             pan_neutral_us=args.pan_neutral_us) as controller:
+                             pan_neutral_us=args.pan_neutral_us, gpio_pwm=True) as controller:
             if args.command == "check":
-                mode, prescale = controller.check()
-                print(f"Réponse I²C sur /dev/i2c-{args.bus} à 0x{args.address:02x} "
-                      f"(MODE1=0x{mode:02x}, PRE_SCALE=0x{prescale:02x}).")
                 if args.addresses:
+                    mode, prescale = controller.check()
+                    print(f"PCA9685 à {args.address:#04x} (MODE1={mode:#04x}, PRE_SCALE={prescale:#04x}).")
                     for name, (address, enabled) in controller.group_addresses().items():
                         print(f"{name} {address:#04x} — {'actif' if enabled else 'inactif'}")
+                else:
+                    controller.check_outputs()
+                    print("PWM matériel disponible sur GPIO12 (PAN) et GPIO13 (TILT).")
             elif args.command == "status":
                 while True:
                     states = controller.status()
-                    print(" | ".join(f"{servo.name} [{servo.value}] {state}"
+                    print(" | ".join(f"{servo.name} {state}"
                                      for servo, state in states.items()), flush=True)
                     if not args.watch:
                         break

@@ -1,6 +1,7 @@
 # Chemins relatifs à servomotor_monitoring/
 __main__.py
 servo.py
+gpio_pwm.py
 pan.py
 pan_timed_test.py
 mpu6050_test.py

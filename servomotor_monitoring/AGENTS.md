@@ -1,6 +1,6 @@
 # Consignes pour `servomotor_monitoring`
 
-- Garder le pilotage en Python sur Raspberry Pi 5, via I²C et une carte PCA9685. Préserver l’API `ServoController.move(servo, power, direction)` et les axes `Servo.ZOOM`, `Servo.PAN` et `Servo.TILT`.
+- Garder le pilotage en Python sur Raspberry Pi 5. Utiliser le PWM matériel sur GPIO12 pour PAN et GPIO13 pour TILT dans les commandes de la station. Préserver le PCA9685 pour ZOOM et l’API `ServoController.move(servo, power, direction)`.
 - Traiter ZOOM et TILT comme des servos positionnels de 0° à 180° et PAN comme un servo à rotation continue. Sur PAN, la puissance est une consigne de vitesse. Sur ZOOM et TILT, elle exprime une fraction de la demi-course depuis 90°. Respecter la calibration de chaque axe et la coupure du PWM à 0 % avec `move`.
 - Garder `check` et `status` en lecture seule. Pour valider un déploiement, commencer par `check`. Exécuter un mouvement physique uniquement si le test de mouvement est demandé.
 - Garder les adresses de groupe lisibles via `check --addresses`. L’adresse individuelle du PCA9685 et celle du gyroscope doivent être distinctes.
@@ -11,7 +11,7 @@
 - La commande d’angle PAN démarre à 20 % dans les deux sens avec la même conversion que le test temporisé. Avec une vitesse cible, ajuster la consigne progressivement dans la plage calibrée, y compris en l’absence de mouvement après 250 ms. Anticiper l’arrêt à la cible et vérifier l’arrêt au neutre. Garder le neutre configurable via `--pan-neutral-us`.
 - Sur ce PCA9685, les mesures à l’oscilloscope donnent une horloge estimée à 28,99 MHz. Utiliser cette valeur pour convertir les impulsions PAN et l’affichage des durées. Conserver le préscaler partagé et les impulsions de montage de ZOOM/TILT.
 - Exposer une commande d’angle absolu pour les trois axes via `set_angle`. `Servo.angle` contient la dernière consigne pour ZOOM/TILT et l’estimation validée pour PAN. Conserver la limite signée de PAN et distinguer une cible non atteinte d’une cible atteinte.
-- ZOOM, PAN et TILT utilisent les canaux PCA9685 marqués 0, 1 et 12. `reset_positions` ramène d’abord PAN au zéro enregistré, puis commande TILT à 90° et ZOOM à 0°.
+- ZOOM utilise le canal 0 du PCA9685. `reset_positions` ramène d’abord PAN au zéro enregistré, puis commande TILT à 90° et ZOOM à 0° si le PCA9685 est disponible.
 - Garder la mesure de batterie et le blocage des déplacements dans `station_controller`. Un arrêt supervisé de PAN doit préserver sa position lorsqu’elle a pu être mesurée jusqu’à l’arrêt.
 - Pour analyser la structure du module avec Graphify, depuis ce dossier lancer `graphify extract . --code-only`, puis `graphify query "ServoController move set_angle status"`. Régénérer le graphe après modification du code. Le dossier `graphify-out/` est généré localement.
 - Vérifier les changements de logique avec un bus I²C simulé si la carte est indisponible. En cas de déploiement sur la Pi, rapporter séparément le résultat du lancement et celui de la communication I²C.

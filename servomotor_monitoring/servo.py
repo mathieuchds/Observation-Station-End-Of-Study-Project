@@ -3,11 +3,13 @@
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
+from errno import ENXIO, EREMOTEIO
 from fcntl import LOCK_EX, LOCK_NB, flock
 from math import isfinite
 from pathlib import Path
 from time import sleep
 
+from .gpio_pwm import GpioPwm
 from .pan import MPU6050, PAN_LIMIT_DEG, TARGET_TOLERANCE_DEG, PanGuard, PanResult, PanState
 
 
@@ -21,6 +23,7 @@ class Servo(Enum):
 
 
 MAX_ANGLE = 180
+GPIO_PWM_CHANNELS = {Servo.PAN: 0, Servo.TILT: 1}
 ZOOM_ORIGIN = 0
 # Reprendre la puissance du test temporisé validé dans les deux sens.
 PAN_POSITION_POWER = 0.20
@@ -68,7 +71,8 @@ class ServoController:
     """Ouvre le bus à l'entrée du bloc with et coupe les PWM pilotés à sa sortie."""
 
     def __init__(self, bus: int = 1, address: int = 0x40, *, gyro_address: int = 0x68,
-                 pan_state_file: Path | None = None, pan_neutral_us: int | None = None):
+                 pan_state_file: Path | None = None, pan_neutral_us: int | None = None,
+                 gpio_pwm: bool = False):
         if bus < 0:
             raise ValueError("Le numéro du bus I²C doit être positif ou nul.")
         if not 0x40 <= address <= 0x77 or address == 0x70:
@@ -87,7 +91,10 @@ class ServoController:
             pan_calibration = replace(pan_calibration, neutral_us=pan_neutral_us)
         self.pan_calibration = pan_calibration
         state_dir = Path.home() / ".local/state/servomotor_monitoring"
-        self.pan_state_file = pan_state_file or state_dir / f"pan-{bus}-{address:02x}.json"
+        pan_output = "gpio12" if gpio_pwm else f"{address:02x}"
+        self.pan_state_file = pan_state_file or state_dir / f"pan-{bus}-{pan_output}.json"
+        self.gpio_pwm = GpioPwm() if gpio_pwm else None
+        self._gpio_active = set()
         self._device = None
         self._configured = False
 
@@ -101,19 +108,23 @@ class ServoController:
 
     def __exit__(self, exc_type, exc, traceback):
         try:
-            if self._configured:
+            if self._configured or self._gpio_active:
                 failure = None
                 for servo in Servo:
+                    if self.gpio_pwm is not None and servo not in self._gpio_active:
+                        if servo is not Servo.ZOOM or not self._configured:
+                            continue
                     try:
                         self._disable(servo)
-                    except OSError as error:
+                    except (OSError, RuntimeError) as error:
                         failure = error
                 if failure is not None:
                     if exc is None:
                         raise failure
-                    exc.add_note(f"Échec de la coupure PWM sur le bus I²C : {failure}")
+                    exc.add_note(f"Échec de la coupure PWM : {failure}")
         finally:
             self._configured = False
+            self._gpio_active.clear()
             self._device.close()
             self._device = None
 
@@ -130,13 +141,38 @@ class ServoController:
             for offset, name in enumerate(groups)
         }
 
+    def check_outputs(self) -> None:
+        if self.gpio_pwm is None:
+            self.check()
+        else:
+            self.gpio_pwm.check()
+
+    @property
+    def zoom_available(self) -> bool:
+        if self.gpio_pwm is None or self._configured:
+            return True
+        try:
+            self.check()
+        except OSError as exc:
+            if exc.errno not in (ENXIO, EREMOTEIO):
+                raise
+            return False
+        return True
+
     def status(self) -> dict[Servo, str]:
         """Lit les sorties programmées sur la carte, sans retour mécanique."""
+        if self.gpio_pwm is not None:
+            return {servo: self.output_status(servo) for servo in Servo}
         mode, prescale = self.check()
         return {servo: self._output_status(servo, mode, prescale) for servo in Servo}
 
     def output_status(self, servo: Servo) -> str:
         """Relit le PWM programmé pour un axe."""
+        if self.gpio_pwm is not None:
+            if servo in GPIO_PWM_CHANNELS:
+                return self.gpio_pwm.status(GPIO_PWM_CHANNELS[servo])
+            if not self.zoom_available:
+                return "PCA9685 indisponible"
         return self._output_status(servo, *self.check())
 
     def _output_status(self, servo: Servo, mode: int, prescale: int) -> str:
@@ -234,6 +270,10 @@ class ServoController:
     def _pan_guard(self) -> PanGuard:
         return PanGuard(MPU6050(self._device, self.gyro_address), self.pan_state_file)
 
+    def gyro_identity(self) -> int:
+        """Lit l’identité du gyroscope PAN sans modifier sa configuration."""
+        return MPU6050(self._device, self.gyro_address).identity()
+
     def set_angle(self, servo: Servo, angle: float, *,
                   monitor: Callable[[], bool | None] | None = None,
                   pan_speed_dps: float | None = None) -> PanResult | None:
@@ -267,7 +307,8 @@ class ServoController:
         result = self.set_angle(Servo.PAN, 0, monitor=monitor)
         if result is PanResult.TERMINE:
             self.center_tilt()
-            self.initialize_zoom()
+            if self.zoom_available:
+                self.initialize_zoom()
         return result
 
     def _position_pan(self, target: float, monitor: Callable[[], bool | None] | None,
@@ -328,6 +369,13 @@ class ServoController:
         timing_hz = MEASURED_OSCILLATOR_HZ if servo is Servo.PAN else OSCILLATOR_HZ
         ticks = round(width_us * timing_hz / ((PRESCALE + 1) * 1_000_000))
 
+        if self.gpio_pwm is not None and servo in GPIO_PWM_CHANNELS:
+            self._lock_bus()
+            self._gpio_active.add(servo)
+            if servo is Servo.TILT:
+                width_us = ticks * (PRESCALE + 1) * 1_000_000 / MEASURED_OSCILLATOR_HZ
+            return self.gpio_pwm.set_pulse(GPIO_PWM_CHANNELS[servo], width_us)
+
         if not self._configured:
             self._configure()
         register = self._channel_register(servo)
@@ -345,6 +393,8 @@ class ServoController:
     def stop(self, servo: Servo) -> None:
         """Coupe le PWM du canal sans modifier la fréquence du PCA9685."""
         self._lock_bus()
+        if servo is Servo.ZOOM and not self.zoom_available:
+            return
         self._disable(servo)
 
     @staticmethod
@@ -368,6 +418,11 @@ class ServoController:
             raise
 
     def _disable(self, servo: Servo) -> None:
+        if self.gpio_pwm is not None:
+            if servo in GPIO_PWM_CHANNELS:
+                self.gpio_pwm.stop(GPIO_PWM_CHANNELS[servo])
+                self._gpio_active.discard(servo)
+                return
         self._write(self._channel_register(servo) + 3, FULL_OUTPUT)
 
     def _lock_bus(self) -> None:
@@ -385,12 +440,13 @@ class ServoController:
     def _configure(self) -> None:
         self._lock_bus()
         self._configured = True
-        for servo in Servo:
+        pca_servos = tuple(Servo) if self.gpio_pwm is None else (Servo.ZOOM,)
+        for servo in pca_servos:
             self._disable(servo)
         self._write(MODE1, AUTO_INCREMENT | SLEEP)
         self._write(PRE_SCALE, PRESCALE)
         self._write(MODE2, 0x04)  # Sorties totem-pole, mise à jour à la condition STOP.
-        for servo in Servo:
+        for servo in pca_servos:
             self._disable(servo)
         self._write(MODE1, AUTO_INCREMENT)
         sleep(0.0005)

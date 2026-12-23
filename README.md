@@ -8,9 +8,13 @@ Au premier lancement, créer l’environnement virtuel et installer les dépenda
 ./setup_pi.sh
 ```
 
-Cette étape installe notamment OpenCV (`cv2`), Ultralytics, une version CPU de PyTorch et le pilote I²C dans `~/.venvs/observation-station` sur la Pi. PyTorch est pris depuis l’index CPU officiel afin d’éviter les paquets CUDA/NVIDIA de plusieurs gigaoctets, inutiles sur la Pi. Si `../yolo11n.pt` existe sur le PC, le script le copie également dans le dossier personnel de la Pi. L’installation n’est à refaire que lorsque les dépendances changent.
+Sur Raspberry Pi OS Lite, prévoir les paquets système `rsync`, `python3-venv`, `libgl1` et `libgomp1` sur la Pi.
+
+Cette étape installe notamment OpenCV (`cv2`), Ultralytics, une version CPU de PyTorch et le pilote I²C dans `~/.venvs/observation-station` sur la Pi. PyTorch est pris depuis l’index CPU officiel afin d’éviter les paquets CUDA/NVIDIA de plusieurs gigaoctets, inutiles sur la Pi. Si `../yolo11n.pt` existe sur le PC, le script le copie dans le dossier personnel de la Pi. Sinon, Ultralytics télécharge le modèle officiel si nécessaire. Le script vérifie que le modèle exécute une inférence sur le CPU de la Pi. L’installation n’est à refaire que lorsque les dépendances changent.
 
 Exécuter `./launch_station.sh`, puis ouvrir l’adresse localhost affichée. Le script déploie la webapp sur la Raspberry Pi et ouvre le tunnel SSH. Le [guide de pilotage](station_web/README.md) décrit les commandes du navigateur et le mode simulation.
+
+Les trois scripts utilisent `gumapi@gumapi.local` sur le réseau local. Pour choisir une autre adresse locale ou une adresse Tailscale, définir `STATION_PI_REMOTE` avec le compte et l’adresse SSH de la Pi.
 
 ## Déployer sur la Raspberry Pi
 

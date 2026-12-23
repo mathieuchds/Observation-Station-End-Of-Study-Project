@@ -1,6 +1,13 @@
 # Pilotage et suivi PWM des servomoteurs
 
-Le PCA9685 génère les impulsions pour deux servos positionnels de 180° (`ZOOM` et `TILT`) et un servo à rotation continue (`PAN`). Le préscaler partagé `0x79` correspond à environ 58 Hz sur cette carte, d’après les mesures à l’oscilloscope. Le PCA9685 expose les valeurs programmées. Mesurer la position, la vitesse réelle ou le courant demande un capteur supplémentaire.
+Sur la Raspberry Pi 5, PAN et TILT utilisent deux sorties PWM matérielles du RP1 à 50 Hz. ZOOM utilise le canal 0 du PCA9685 lorsqu’une carte est raccordée. Le MPU6050 ou MPU6500 reste sur I²C pour la mesure de PAN.
+
+| Axe | Signal PWM | Broche physique de la Pi |
+| --- | --- | ---: |
+| PAN | GPIO12 | 32 |
+| TILT | GPIO13 | 33 |
+
+Brancher uniquement les fils de signal des servos sur GPIO12 et GPIO13. Alimenter les moteurs avec une alimentation externe adaptée et relier sa masse à celle de la Pi. Vérifier que les entrées de signal des servos acceptent le PWM à 3,3 V. Refaire le référencement PAN après le changement de câblage, en renseignant l’angle mécanique réel à l’arrêt. [Brochage officiel Raspberry Pi](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html)
 
 | Raspberry Pi 5 | Broche physique | PCA9685 | Module MPU6050 |
 | --- | ---: | --- | --- |
@@ -9,11 +16,13 @@ Le PCA9685 génère les impulsions pour deux servos positionnels de 180° (`ZOOM
 | GPIO3 / SCL | 5 | SCL | SCL |
 | GND | 6 | GND | GND |
 
-Alimenter les servos sur `V+` avec une alimentation externe dimensionnée pour les trois modèles, à leur tension nominale. Relier la masse de l’alimentation à `GND` sur la carte. Brancher les signaux aux connecteurs marqués `0` pour ZOOM, `1` pour PAN et `12` pour TILT. La fréquence est commune aux 16 canaux. Dédier la carte aux servos. [Brochage officiel Raspberry Pi](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) · [Câblage et alimentation Adafruit](https://learn.adafruit.com/adafruit-16-channel-servo-driver-with-raspberry-pi/hooking-it-up)
+Lorsque le PCA9685 est utilisé pour ZOOM, connecter son signal au canal 0 et alimenter le servo via `V+` à sa tension nominale. [Câblage et alimentation Adafruit](https://learn.adafruit.com/adafruit-16-channel-servo-driver-with-raspberry-pi/hooking-it-up)
 
 Utiliser des signaux SDA et SCL à 3,3 V sur les deux modules. Sur le MPU6050, mettre `AD0` à GND pour l’adresse `0x68`, ou à 3,3 V pour `0x69` et passer `--gyro-address 0x69` avant la commande. Le programme utilise des lectures I²C périodiques. La broche `INT` peut rester débranchée. [Brochage MPU6050](https://learn.adafruit.com/mpu6050-6-dof-accelerometer-and-gyro/pinouts)
 
 ## Lancer sur la Raspberry Pi
+
+Ajouter `dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4` dans la section `[pi5]` de `/boot/firmware/config.txt`, puis redémarrer. Le compte qui lance la station doit appartenir au groupe `gpio`. [Configuration des overlays Raspberry Pi](https://github.com/raspberrypi/firmware/blob/master/boot/overlays/README)
 
 Activer I²C dans `sudo raspi-config` via **Interface Options → I2C**, puis vérifier que `/dev/i2c-1` est accessible. Le programme utilise Python 3.11 ou supérieur. Depuis le dossier parent de `servomotor_monitoring`, avec `smbus2` déjà installé dans l’environnement Python, lancer les commandes suivantes. [Configuration I²C officielle](https://www.raspberrypi.com/documentation/computers/configuration.html)
 
@@ -35,7 +44,7 @@ servomotor_monitoring/.venv/bin/python -m pip install -r servomotor_monitoring/r
 servomotor_monitoring/.venv/bin/python -m servomotor_monitoring check
 ```
 
-L’adresse I²C par défaut est `0x40` avec les cavaliers d’adresse ouverts. Pour un autre bus ou une autre adresse, passer `--bus` et `--address` avant la commande, par exemple `python3 -m servomotor_monitoring --bus 1 --address 0x41 check`. Les commandes `check` et `status` laissent les sorties intactes. `status` affiche les impulsions estimées avec l’horloge mesurée de 28,99 MHz. [Fiche technique NXP PCA9685](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf)
+L’adresse par défaut du PCA9685 est `0x40`. Pour lire ses adresses de groupe, utiliser `python3 -m servomotor_monitoring check --addresses`. Les commandes `check` et `status` laissent les sorties intactes. [Fiche technique NXP PCA9685](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf)
 
 ## Commander un servo
 
@@ -56,12 +65,12 @@ Pour ZOOM et TILT, les commandes CLI `move` et `position` coupent le PWM après 
 
 ## Mouvements simultanés
 
-Les écritures I²C se succèdent et le PCA9685 génère ensuite les signaux simultanément. Utiliser **un seul** contrôleur dans un même bloc `with`. Régler d’abord ZOOM ou TILT, puis lancer PAN. La commande PAN bloque le programme appelant pendant la surveillance et le PCA9685 continue à produire le PWM du premier canal. Deux processus de pilotage séparés se disputent le verrou du bus.
+Utiliser **un seul** contrôleur dans un même bloc `with`. Régler d’abord ZOOM ou TILT, puis lancer PAN. Les sorties PWM matérielles continuent à produire leurs impulsions pendant la surveillance de PAN. Le verrou du bus sérialise les processus de pilotage.
 
 ```python
 from servomotor_monitoring.servo import Direction, PanResult, Servo, ServoController
 
-with ServoController(bus=1, address=0x40) as controller:
+with ServoController(bus=1, address=0x40, gpio_pwm=True) as controller:
     controller.set_angle(Servo.ZOOM, 75)
     result = controller.move(Servo.PAN, 20, Direction.HORAIRE, duration=0.5)
     if result is PanResult.LIMITE_HORAIRE:
@@ -84,6 +93,8 @@ python3 -m servomotor_monitoring pan-position
 `set_angle(servo, angle)` est commun aux trois axes. `Servo.angle` contient le dernier angle commandé de ZOOM/TILT ou l’angle estimé et enregistré de PAN. `None` indique une position inconnue. Pour PAN, `set_angle` renvoie aussi `CIBLE_NON_ATTEINTE` si la tolérance de ±3° n’est pas atteinte après au plus trois tentatives. Si PAN s’arrête avant sa cible sans erreur, l’angle enregistré reste l’estimation mesurée.
 
 Le gyroscope estime le déplacement par intégration et accumule de la dérive. Un déplacement manuel ou hors tension exige un nouveau référencement. Valider la marge et l’arrêt sur le montage réel. Pour une limite matérielle stricte, prévoir une mesure absolue multi-tour ou des fins de course capables de couper le moteur indépendamment du programme.
+
+Une lecture I²C manquée est retentée. Pendant un mouvement, le programme estime le déplacement entre les deux mesures valides qui encadrent la coupure, dans la limite de 100 ms entre mesures. Si le gyroscope reste indisponible au-delà de cette fenêtre, le PWM est coupé et le repère doit être renseigné à nouveau.
 
 Pour terminer un déplacement surveillé, le programme applique le neutre `CALIBRATIONS[Servo.PAN].neutral_us` et vérifie l’immobilité au gyroscope avant de désactiver le PWM. Si PAN reste en mouvement au neutre, le programme coupe le PWM et invalide la position. Les cibles proches de ±360° peuvent entraîner un arrêt anticipé par la marge de sécurité.
 

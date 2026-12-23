@@ -1,3 +1,4 @@
 -r ../station_controller/requirements.txt
-opencv-python-headless>=4.8,<5
+opencv-python>=4.8,<5
 ultralytics>=8.3,<9
+gpiod>=2.2,<3

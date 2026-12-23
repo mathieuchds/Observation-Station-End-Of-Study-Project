@@ -1,6 +1,7 @@
 """Essais de la boucle automatique sans caméra ni périphérique I²C."""
 
-from threading import Condition
+from math import hypot
+from threading import Condition, Event
 from time import sleep
 from unittest import TestCase
 from unittest.mock import patch
@@ -23,9 +24,9 @@ class FakeVision:
         self.condition = Condition()
         self.snapshot = {"inference_sequence": 0, "target": None}
 
-    def publish(self, sequence, detected):
+    def publish(self, sequence, detected, *, radius=None):
         with self.condition:
-            self.snapshot = {"inference_sequence": sequence, "target": detected}
+            self.snapshot = {"inference_sequence": sequence, "target": detected, "capture": {"next_radius": radius}}
             self.condition.notify_all()
 
 
@@ -69,3 +70,38 @@ class TrackingTest(TestCase):
         vision.publish(2, target(100))
         sleep(.05)
         self.assertEqual(self.station.snapshot["pan"], 11.25)
+
+    def test_la_prise_de_vue_suspend_puis_libere_le_suivi(self):
+        vision = FakeVision()
+        photo = Event()
+        photo.set()
+        tracker = AutomaticTracker(self.station, vision, pause=photo.is_set)
+        tracker.start()
+        self.addCleanup(tracker.close)
+        tracker.set_enabled(True)
+        vision.publish(1, target(75))
+        for _ in range(50):
+            if tracker.last_sequence == 1:
+                break
+            sleep(.01)
+        self.assertEqual(tracker.last_sequence, 1)
+        self.assertEqual(self.station.snapshot["pan"], 0)
+        photo.clear()
+        vision.publish(2, target(75))
+        for _ in range(50):
+            if self.station.snapshot["pan"] == 11.25:
+                break
+            sleep(.01)
+        self.assertEqual(self.station.snapshot["pan"], 11.25)
+
+    def test_le_suivi_corrige_aussi_dans_la_zone_morte_pour_le_prochain_cercle(self):
+        vision = FakeVision()
+        correction = Event()
+        tracker = AutomaticTracker(self.station, vision)
+        tracker.start()
+        self.addCleanup(tracker.close)
+        tracker.set_enabled(True)
+        with patch.object(self.station, "track", side_effect=lambda *args, **kwargs: correction.set()) as track:
+            vision.publish(1, target(54), radius=3)
+            self.assertTrue(correction.wait(1))
+            self.assertAlmostEqual(track.call_args.kwargs["deadband"], .03 * 100 / hypot(100, 100))

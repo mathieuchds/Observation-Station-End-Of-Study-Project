@@ -19,7 +19,24 @@ La page intègre le flux annoté YOLO et permet de choisir entre le pilotage man
 
 Le flux retire par défaut les 8 % inférieurs qui contiennent les informations incrustées par la caméra. YOLO, le repère blanc et les erreurs de centrage utilisent tous l'image recadrée : le centre affiché est donc le centre réel de la photo utile. Le pourcentage reste réglable dans les paramètres automatiques. Les boîtes de la dernière inférence sont conservées jusqu'à l'inférence suivante afin d'éviter leur clignotement.
 
-Lorsqu'une cible reste dans les 10 % centraux pendant deux inférences consécutives, la station imprime un ordre `PHOTO` dans le terminal. Par défaut, elle demande une série de 3 photos espacées d'une seconde. Le nombre et l'intervalle sont réglables dans l'interface. La série est annulée si la cible quitte le centre et ne se réarme qu'après une sortie du centre ou une disparition.
+En pilotage automatique, la station donne la priorité à la photo dès que le centre de la détection entre dans le cercle extérieur. Le suivi suspend ses corrections le temps d’envoyer la commande au Sony. YOLO reprend après le déclenchement, puis le suivi cherche le prochain cercle plus serré que la distance mesurée lors de la photo précédente. Si le sujet se trouve déjà dans plusieurs cercles au moment du déclenchement, la série passe directement au cercle suivant qui exige un meilleur centrage. Deux détections consécutives sans cible admissible réarment une série.
+
+Les trois curseurs vont de 0 % pour le centre exact à 100 % pour un rayon égal à la moitié de la hauteur de l’image recadrée. Les rayons par défaut sont de 10 % (bleu), 6 % (orange) et 3 % (vert). Le réglage **Maximum de photos par série** limite la série à trois prises. **Intervalle minimal entre deux photos** impose une attente après la dernière impulsion, d’une seconde par défaut. **Intervalle minimal entre deux séries** impose un délai depuis la dernière photo, de 15 secondes par défaut. Passé ce délai sans autre photo, le sujet peut déclencher une nouvelle série dans le cercle extérieur, même s’il est resté dans le cadre.
+
+**Mode performance** coupe le retour vidéo immédiatement. La station continue à acquérir les images et à les traiter avec YOLO. Le rendu des annotations, l’encodage JPEG et le flux MJPEG sont suspendus. Le réglage est mémorisé, comme le rayon de déclenchement.
+
+Dans **Cadre et prises de vue**, les cases d’affichage des cercles et des rectangles des personnes changent uniquement le rendu vidéo. Elles sont enregistrées avec **Appliquer les paramètres**.
+
+## Télécommande Sony
+
+Un clic sur **Faire le focus** ferme le contact de mise au point pendant une seconde. Une commande photo ferme le contact de mise au point, attend 50 ms par défaut, puis ferme le contact de déclenchement en gardant le focus actif. Le délai est enregistré dans **Télécommande Sony → Réglages de déclenchement**. L’impulsion de déclenchement dure une seconde pour un clic manuel et 300 ms en suivi automatique. Un appui maintenu prolonge le signal jusqu’au relâchement. En cas de perte de connexion, la commande se relâche au bout de trois secondes sans renouvellement. La station envoie une commande photo au lancement pour réveiller le Sony, même sans flux vidéo. Le mode simulation reproduit les commandes sans accéder aux GPIO.
+
+| Fonction | GPIO | Broche physique |
+| --- | ---: | ---: |
+| Mise au point | 17 | 11 |
+| Déclenchement | 27 | 13 |
+
+Le niveau actif par défaut est 3,3 V, pour un PC817 dont l’anode est reliée au GPIO via une résistance série et la cathode à la masse de la Pi. Le côté phototransistor ferme séparément les contacts du Sony. Pour un étage d’entrée inverseur, lancer `./launch_station.sh --remote-active-low`. Le statut **Ordre photo envoyé** indique que la Pi a envoyé l’impulsion. La télécommande filaire ne fournit aucun retour sur l’enregistrement de la photo.
 
 Le FOV horizontal est réglable dans **Cadre et prises de vue** ; la valeur initiale de 60° doit être remplacée par celle correspondant à l'objectif et à sa focale. Par défaut, une erreur horizontale positive commande PAN dans le sens positif et une cible située sous le centre diminue TILT. Selon le montage de la caméra, utiliser `--invert-pan` ou `--invert-tilt`. L'option `--tracking-gain` permet exceptionnellement d'ajuster le gain entre 0 et 1.
 
@@ -39,7 +56,9 @@ Si le panneau affiche « Aucun flux caméra accessible », vérifier sur la Pi q
 
 ## Commandes et batterie
 
-Dans **Orientation → Vitesses des moteurs**, règle les vitesses PAN et TILT en °/s. Elles s’appliquent en manuel et en automatique pendant le lancement en cours. Le PAN utilise le gyroscope et la vitesse TILT cadence les consignes envoyées au servo. La correction angulaire automatique n'est plus bornée par un pas arbitraire : elle est recalculée depuis la position mesurée et la géométrie de l'image à chaque inférence.
+Dans **Orientation → Vitesses des moteurs**, règle les vitesses PAN et TILT en °/s. Les vitesses, les réglages YOLO et les paramètres de prise de vue sont sauvegardés par la station dans `~/.local/state/station_web/settings.json`. Le centre TILT est conservé dans `tilt-center`. Le mode simulation utilise son propre fichier de réglages. La station démarre en pilotage manuel.
+
+La **Console de diagnostic PAN** affiche l’état de communication avec le gyroscope, les vitesses mesurées pendant les mouvements, les lectures récupérées et le motif d’une éventuelle perte du repère. Le journal de la session garde les 150 derniers messages. Après un redémarrage, la console peut afficher le motif enregistré avec le repère invalidé.
 
 Pour dépanner la station avec une mesure ADS1115 basse, incohérente ou indisponible, lancer `./launch_station.sh --no-battery-protection`. Sur la Pi, l’option est aussi disponible avec `python3 -m station_web --no-battery-protection`. L’interface continue d’afficher l’état de la mesure. Les défauts batterie ne verrouillent plus les déplacements et le seuil bas ne déclenche plus de retour à l’origine ni de coupure des PWM. L’arrêt d’urgence et les limites PAN/TILT restent actifs. Un lancement sans cette option réactive la protection batterie.
 

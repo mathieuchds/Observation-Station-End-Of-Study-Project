@@ -70,6 +70,19 @@ class WebStationTest(TestCase):
         new_station = Station(self.controller, read_battery=simulated_battery, tilt_center_file=path)
         self.assertEqual(new_station.snapshot["tilt_center"], 135)
 
+    def test_reference_tilt_corrige_le_zero_sans_commander_le_pwm(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "tilt-center"
+        station = Station(self.controller, read_battery=simulated_battery, tilt_center_file=path)
+        station.position("tilt", 5)
+        with patch.object(self.controller, "set_angle") as command:
+            self.assertTrue(station.reference_tilt(0))
+            command.assert_not_called()
+        self.assertEqual(station.snapshot["tilt"], 0)
+        self.assertEqual(station.snapshot["tilt_real"], 95)
+        self.assertEqual(float(path.read_text()), 95)
+        station.position("tilt", 5)
+        self.assertEqual(Servo.TILT.angle, 100)
+
     def test_reference_pan_ne_commande_aucun_mouvement(self):
         station = Station(self.controller, read_battery=simulated_battery)
         with patch.object(self.controller, "set_angle") as set_angle:

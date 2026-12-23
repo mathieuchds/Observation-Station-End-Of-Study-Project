@@ -1,10 +1,12 @@
 """Suivi du déplacement signé de PAN et arrêt logiciel sur limite."""
 
 import json
+import logging
 import os
 from collections import deque
 from dataclasses import asdict, dataclass
 from enum import Enum
+from errno import EIO
 from math import isfinite
 from pathlib import Path
 from statistics import median
@@ -28,6 +30,27 @@ START_CONFIRMATION_TIMEOUT_S = 1.5
 START_POWER_HOLD_S = 0.25
 SPEED_UPDATE_INTERVAL_S = 0.10
 TARGET_TOLERANCE_DEG = 3.0
+PAN_LOG = logging.getLogger(__name__)
+
+
+def read_rate(gyro, deadline: float) -> float:
+    """Retente une lecture manquée dans la fenêtre de suivi disponible."""
+    missed = 0
+    while True:
+        try:
+            rate = gyro.rate()
+        except OSError as exc:
+            missed += 1
+            if missed == 1:
+                PAN_LOG.warning("Lecture gyroscope manquée (%s).", exc)
+            if monotonic() + SAMPLE_INTERVAL_S >= deadline:
+                PAN_LOG.error("Lecture gyroscope non récupérée (%d échec(s)).", missed)
+                raise
+            sleep(SAMPLE_INTERVAL_S)
+        else:
+            if missed:
+                PAN_LOG.info("Lecture gyroscope récupérée après %d échec(s), vitesse brute %+.1f °/s.", missed, rate)
+            return rate
 
 
 class PanResult(Enum):
@@ -45,6 +68,13 @@ class PanState:
     blocked: int = 0
     axis: str | None = None
     clockwise_sign: int | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class GyroCalibration:
+    bias: float
+    drift: float = 0.0
 
 
 class MPU6050:
@@ -74,18 +104,35 @@ class MPU6050:
         if config & 0x18 != 0x10:
             raise RuntimeError(f"Plage du gyroscope incorrecte (GYRO_CONFIG={config:#04x}, attendu ±1000 °/s).")
 
-    def calibrate(self) -> float:
+    def calibrate(self) -> GyroCalibration:
         self.initialize()
+        times = []
         samples = []
         for _ in range(15):
-            samples.append(self.rate())
+            samples.append(read_rate(self, monotonic() + MAX_SAMPLE_GAP_S))
+            times.append(monotonic())
             sleep(SAMPLE_INTERVAL_S)
-        if max(samples) - min(samples) > 3 or max(map(abs, samples)) > 15:
-            raise RuntimeError("MPU6050 instable pendant la calibration. Immobilisez l’axe PAN.")
-        return sum(samples) / len(samples)
+        spread = max(samples) - min(samples)
+        peak = max(map(abs, samples))
+        if spread > 3 or peak > 15:
+            # La médiane résiste aux pics brefs dus au jeu mécanique.
+            median_rate = median(samples)
+            bias = median_rate if abs(median_rate) <= 15 else 0.0
+            filtered = [median(samples[max(0, i - 1):i + 2]) - bias for i in range(len(samples))]
+            drift = sum((left + right) * (end - start) / 2
+                        for left, right, start, end in zip(filtered, filtered[1:], times, times[1:]))
+            PAN_LOG.warning("Calibration PAN instable : écart %.2f °/s, pic %.2f °/s, "
+                            "biais estimé %+.2f °/s, déplacement intégré %+.2f°.",
+                            spread, peak, bias, drift)
+            return GyroCalibration(bias, drift)
+        bias = sum(samples) / len(samples)
+        PAN_LOG.debug("Calibration gyroscope : %d lectures, biais %+.2f °/s.", len(samples), bias)
+        return GyroCalibration(bias)
 
     def rate(self) -> float:
         data = self._transfer("lecture des axes", self.bus.read_i2c_block_data, self.GYRO_REGISTER[self.AXIS], 2)
+        if len(data) != 2:
+            raise OSError(EIO, "Lecture incomplète du gyroscope PAN.")
         rate = self.CLOCKWISE_SIGN * int.from_bytes(bytes(data), "big", signed=True) / self.GYRO_SCALE
         if abs(rate) >= 990:
             raise RuntimeError("Saturation du gyroscope. Position de PAN incertaine.")
@@ -113,12 +160,16 @@ class PanGuard:
     def state(self) -> PanState:
         try:
             state = PanState(**json.loads(self.state_file.read_text(encoding="utf-8")))
-            if (state.valid is not True or type(state.angle) not in (float, int)
+            if state.valid is not True:
+                raise ValueError(f"dernier angle enregistré {state.angle!r}° · "
+                                 f"{state.reason or 'repère invalidé sans motif enregistré'}")
+            if (type(state.angle) not in (float, int)
                     or not isfinite(state.angle) or abs(state.angle) > PAN_LIMIT_DEG
                     or type(state.blocked) is not int or state.blocked not in (-1, 0, 1)
                     or state.axis != MPU6050.AXIS or state.clockwise_sign != MPU6050.CLOCKWISE_SIGN):
-                raise ValueError
-        except (FileNotFoundError, TypeError, ValueError) as exc:
+                raise ValueError("angle, limite ou convention de mesure invalide")
+        except (OSError, TypeError, ValueError) as exc:
+            PAN_LOG.warning("Repère PAN inutilisable (%s) : %s", self.state_file.name, exc)
             raise RuntimeError(
                 "Position de PAN inconnue. Lancez pan-reference <angle_actuel> avec l’angle signé "
                 "par rapport au repère, ou pan-reference si PAN est au repère."
@@ -145,13 +196,26 @@ class PanGuard:
                 temporary_path.unlink(missing_ok=True)
 
     def invalidate(self) -> None:
-        self._save(PanState(0.0, False))
+        PAN_LOG.warning("Repère PAN invalidé pour un déplacement sans suivi.")
+        self._save(PanState(0.0, False, reason="Déplacement sans suivi du gyroscope."))
 
     def reference(self, stop, angle: float = 0.0) -> None:
-        self.invalidate()
+        self._save(PanState(angle, False, reason="Référencement demandé, calibration non confirmée."))
+        PAN_LOG.info("Référencement demandé à %+.2f°.", angle)
         stop()
-        self.gyro.calibrate()
+        angle += self.gyro.calibrate().drift
+        if abs(angle) > PAN_LIMIT_DEG:
+            raise RuntimeError(f"Limite PAN dépassée pendant le référencement ({angle:+.1f}°).")
         self._save(PanState(angle, True))
+        PAN_LOG.info("Repère PAN enregistré à %+.2f°.", angle)
+
+    def _record_tracking_failure(self, angle, blocked, failure):
+        reason = str(failure) or type(failure).__name__
+        PAN_LOG.error("Repère PAN invalidé à environ %+.2f° : %s", angle, reason)
+        try:
+            self._save(PanState(angle, False, blocked, reason=reason))
+        except OSError as exc:
+            failure.add_note(f"Motif d’invalidation PAN non enregistré : {exc}")
 
     def run(self, direction: int, duration: float, start, stop, *, brake,
             target: float | None = None, monitor=None, adjust_speed=None) -> PanResult:
@@ -160,18 +224,35 @@ class PanGuard:
         if state.blocked == direction or direction * state.angle >= PAN_LIMIT_DEG - STOP_MARGIN_DEG:
             return limit
 
+        destination = f"{target:+.2f}°" if target is not None else "rotation temporisée"
+        PAN_LOG.info("Suivi PAN depuis %+.2f°, sens %+d · %s.", state.angle, direction, destination)
         stop()
-        bias = self.gyro.calibrate()
-        if monitor is not None and monitor() is False:
+        try:
+            calibration = self.gyro.calibrate()
+        except (OSError, RuntimeError) as exc:
+            PAN_LOG.warning("Départ PAN refusé, repère à %+.2f° conservé : %s", state.angle, exc)
+            raise
+        angle = state.angle + calibration.drift
+        if abs(angle) > PAN_LIMIT_DEG:
+            failure = RuntimeError(f"Limite PAN dépassée pendant la calibration ({angle:+.1f}°).")
+            self._record_tracking_failure(angle, state.blocked, failure)
+            raise failure
+        if (monitor is not None and monitor() is False
+                or direction * angle >= PAN_LIMIT_DEG - STOP_MARGIN_DEG):
+            limited = direction * angle >= PAN_LIMIT_DEG - STOP_MARGIN_DEG
+            if calibration.drift or limited:
+                self._save(PanState(angle, True, direction if limited else state.blocked))
+            if limited:
+                return limit
             return PanResult.INTERROMPU
-        self._save(PanState(state.angle, False, state.blocked))
-        angle = state.angle
+        self._save(PanState(angle, False, state.blocked, reason="Fin du déplacement non enregistrée."))
         rate = 0.0
         last = 0.0
+        next_debug = 0.0
 
         def sample(filter_window: deque[float] | None = None) -> float:
-            nonlocal angle, rate, last
-            raw_rate = self.gyro.rate() - bias
+            nonlocal angle, rate, last, next_debug
+            raw_rate = read_rate(self.gyro, last + MAX_SAMPLE_GAP_S) - calibration.bias
             next_rate = raw_rate
             if filter_window is not None:
                 filter_window.append(raw_rate)
@@ -182,12 +263,18 @@ class PanGuard:
                 raise RuntimeError("Mesure du gyroscope trop tardive. Position de PAN incertaine.")
             angle += (rate + next_rate) * elapsed / 2
             rate, last = next_rate, now
+            if now >= next_debug:
+                PAN_LOG.debug("Mesure PAN : %+.1f °/s, angle estimé %+.2f°, intervalle %.0f ms.",
+                              rate, angle, elapsed * 1000)
+                next_debug = now + .25
             if abs(angle) > PAN_LIMIT_DEG:
                 raise RuntimeError(f"Limite PAN dépassée (angle estimé {angle:+.1f}°). Position invalidée.")
             return raw_rate
 
         result = PanResult.TERMINE
+        failure = None
         try:
+            neutral_angle = angle
             last = monotonic()
             brake()
             neutral_until = last + NEUTRAL_CHECK_S
@@ -196,17 +283,28 @@ class PanGuard:
             while last < neutral_until:
                 sleep(SAMPLE_INTERVAL_S)
                 neutral_rates.append(sample(window))
-            drift = angle - state.angle
+            drift = angle - neutral_angle
             if median(map(abs, neutral_rates)) > STOPPED_RATE_DPS or abs(drift) > NEUTRAL_DRIFT_TOLERANCE_DEG:
-                peak = max(neutral_rates, key=abs)
-                raise RuntimeError(
-                    f"Le gyroscope détecte un mouvement de PAN au neutre "
-                    f"(médiane {median(neutral_rates):+.1f}°/s, pic {peak:+.1f}°/s, dérive {drift:+.2f}°). "
-                    "Position invalidée."
-                )
+                PAN_LOG.debug("PAN au neutre : déplacement de %+.2f°, suivi prolongé avant départ.", drift)
+                quiet_since = last
+                neutral_deadline = last + SETTLE_TIMEOUT_S
+                while last - quiet_since < SETTLE_TIME_S:
+                    sleep(SAMPLE_INTERVAL_S)
+                    sample(window)
+                    if abs(rate) > STOPPED_RATE_DPS:
+                        quiet_since = last
+                    if last >= neutral_deadline and last - quiet_since < SETTLE_TIME_S:
+                        raise RuntimeError(
+                            f"Le gyroscope détecte un mouvement de PAN au neutre "
+                            f"({rate:+.1f}°/s, angle estimé {angle:+.1f}°). Position invalidée."
+                        )
+            if direction * angle >= PAN_LIMIT_DEG - STOP_MARGIN_DEG:
+                self._save(PanState(angle, True, direction))
+                return limit
             if monitor is not None and monitor() is False:
                 self._save(PanState(angle, True, state.blocked))
                 return PanResult.INTERROMPU
+            start_angle = angle
             start()
             started_at = monotonic()
             last_speed_update = started_at
@@ -217,7 +315,7 @@ class PanGuard:
                 if monitor is not None and monitor() is False:
                     result = PanResult.INTERROMPU
                     break
-                progress = direction * (angle - state.angle)
+                progress = direction * (angle - start_angle)
                 if progress < -2:
                     raise RuntimeError(
                         f"Sens PAN mesuré opposé à la commande (axe {MPU6050.AXIS}, "
@@ -226,7 +324,7 @@ class PanGuard:
                 if last >= started_at + START_CONFIRMATION_TIMEOUT_S and progress < MIN_MOVEMENT_DEG:
                     raise RuntimeError(
                         f"Le gyroscope ne confirme pas le démarrage de PAN après {last - started_at:.1f} s "
-                        f"(déplacement signé {angle - state.angle:+.2f}°). Position invalidée."
+                        f"(déplacement signé {angle - start_angle:+.2f}°). Position invalidée."
                     )
                 remaining = PAN_LIMIT_DEG - direction * angle
                 if remaining <= STOP_MARGIN_DEG + max(0.0, direction * rate) * STOP_DELAY_S:
@@ -261,15 +359,28 @@ class PanGuard:
                         f"PAN reste en mouvement au neutre ({rate:+.1f}°/s, angle {angle:+.1f}°). "
                         "Vérifiez la calibration du neutre. Position invalidée."
                     )
+        except (OSError, RuntimeError, KeyboardInterrupt) as exc:
+            failure = exc
+            raise
         finally:
-            stop()
+            try:
+                stop()
+            except (OSError, RuntimeError) as exc:
+                failure = exc
+                raise
+            finally:
+                if failure is not None:
+                    self._record_tracking_failure(angle, state.blocked, failure)
 
-        if result is not PanResult.INTERROMPU and direction * (angle - state.angle) < MIN_MOVEMENT_DEG:
-            raise RuntimeError("Le MPU6050 ne confirme pas le mouvement de PAN.")
+        if result is not PanResult.INTERROMPU and direction * (angle - start_angle) < MIN_MOVEMENT_DEG:
+            failure = RuntimeError("Le MPU6050 ne confirme pas le mouvement de PAN.")
+            self._record_tracking_failure(angle, state.blocked, failure)
+            raise failure
         at_limit = result is limit or direction * angle >= PAN_LIMIT_DEG - STOP_MARGIN_DEG
         if at_limit and result is PanResult.TERMINE:
             result = limit
         self._save(PanState(angle, True, direction if at_limit else 0))
+        PAN_LOG.info("PWM PAN coupé, angle enregistré %+.2f° (%s).", angle, result.value)
         if result is PanResult.TERMINE and target is not None and abs(target - angle) > TARGET_TOLERANCE_DEG:
             return PanResult.CIBLE_NON_ATTEINTE
         return result

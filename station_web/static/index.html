@@ -23,12 +23,19 @@
     <div class="dashboard">
       <section class="card video" aria-labelledby="video-title">
         <div class="card-header"><h2 id="video-title">Flux vidéo et inférence YOLO</h2><span class="quiet" id="vision-status">Initialisation…</span></div>
-        <div class="viewfinder">
-          <img id="video-stream" src="/video" alt="Flux vidéo annoté de la station">
+        <div class="performance-bar">
+          <label><input id="performance-mode" type="checkbox" disabled> Mode performance</label>
+          <span class="quiet" id="performance-feedback" role="status"></span>
+        </div>
+        <div class="viewfinder" id="video-viewfinder" hidden>
+          <img id="video-stream" alt="Flux vidéo annoté de la station">
         </div>
         <div class="vision-summary">
           <div><strong id="vision-target">Aucune cible</strong><span class="quiet" id="vision-error">Erreur de centrage —</span></div>
-          <span class="capture-status" id="capture-status">En attente d’une cible centrée</span>
+          <div class="capture-status">
+            <span id="capture-status">En attente d’une cible centrée</span>
+            <small class="quiet" id="capture-progress" hidden></small>
+          </div>
         </div>
         <form id="vision-settings" class="vision-settings">
           <fieldset>
@@ -62,8 +69,21 @@
             <legend>Cadre et prises de vue</legend>
             <label>FOV horizontal (°) <input name="field_of_view" type="number" min="1" max="179" step="0.1" required></label>
             <label>Recadrage du bas (%) <input name="crop_percent" type="number" min="0" max="30" step="0.5" required></label>
-            <label>Photos par série <input name="photo_count" type="number" min="1" max="20" step="1" required></label>
-            <label>Intervalle photos (s) <input name="photo_interval" type="number" min="0.2" max="60" step="0.1" required></label>
+            <label class="photo-radius radius-outer" for="photo-radius">Cercle extérieur <output id="photo-radius-value" for="photo-radius">10 %</output>
+              <input id="photo-radius" name="photo_radius" type="range" min="0" max="100" step="1" value="10">
+            </label>
+            <label class="photo-radius radius-middle" for="photo-radius-middle">Cercle intermédiaire <output id="photo-radius-middle-value" for="photo-radius-middle">6 %</output>
+              <input id="photo-radius-middle" name="photo_radius_middle" type="range" min="0" max="100" step="1" value="6" disabled>
+            </label>
+            <label class="photo-radius radius-inner" for="photo-radius-inner">Cercle intérieur <output id="photo-radius-inner-value" for="photo-radius-inner">3 %</output>
+              <input id="photo-radius-inner" name="photo_radius_inner" type="range" min="0" max="100" step="1" value="3" disabled>
+            </label>
+            <p class="quiet radius-help">0 % au centre · 100 % jusqu’en haut et en bas de l’image. Du plus grand au plus petit.</p>
+            <label class="check"><input name="show_photo_circle" type="checkbox" checked> Afficher les cercles de déclenchement</label>
+            <label class="check"><input name="show_person_box" type="checkbox" checked> Afficher les rectangles des personnes</label>
+            <label>Maximum de photos par série <input name="photo_count" type="number" min="1" max="3" step="1" required></label>
+            <label>Intervalle minimal entre deux photos (s) <input name="photo_interval" type="number" min="0.2" max="60" step="0.1" required></label>
+            <label>Intervalle minimal entre deux séries (s) <input name="photo_series_interval" type="number" min="1" max="3600" step="0.1" value="15" disabled required></label>
           </fieldset>
           <button class="action" type="submit">Appliquer les paramètres</button>
           <p class="feedback" id="vision-feedback" role="status"></p>
@@ -71,6 +91,24 @@
       </section>
 
       <aside class="side" aria-label="Commandes et télémétrie">
+        <section class="card" aria-labelledby="camera-remote-title">
+          <div class="card-header"><h2 id="camera-remote-title">Télécommande Sony</h2></div>
+          <div class="camera-actions">
+            <button class="action" id="focus-camera" type="button" disabled>Faire le focus</button>
+            <button class="action" id="take-photo" type="button" disabled>Prendre une photo</button>
+            <p class="quiet" id="camera-remote-status" role="status">Connexion à la station…</p>
+          </div>
+          <details class="camera-settings-panel">
+            <summary>Réglages de déclenchement</summary>
+            <form id="camera-settings" class="angle-form">
+              <label for="focus-lead">Délai entre focus et déclenchement (ms)</label>
+              <div><input id="focus-lead" name="focus_lead_ms" type="number" min="0" max="10000" step="1" value="50" required disabled>
+                <button class="action" type="submit" disabled>Enregistrer</button></div>
+              <small id="camera-settings-feedback" role="status"></small>
+            </form>
+          </details>
+        </section>
+
         <section class="card telemetry" aria-labelledby="battery-title">
           <div class="card-header"><h2 id="battery-title">Batterie moteurs</h2><span class="quiet" id="battery-status">En attente</span></div>
           <div class="battery-content">
@@ -120,6 +158,15 @@
               </form>
             </details>
             <details>
+              <summary>Renseigner l’angle actuel de TILT</summary>
+              <form class="angle-form" data-action="reference-tilt" data-axis="tilt">
+                <label for="reference-tilt">Angle réel par rapport au zéro (°)</label>
+                <div><input id="reference-tilt" type="number" min="-45" max="45" step="any" placeholder="Ex. 0" required disabled>
+                  <button class="action" type="submit" disabled>Enregistrer</button></div>
+                <small>Recalcule le zéro sans déplacer le moteur.</small>
+              </form>
+            </details>
+            <details>
               <summary>Régler le centre de TILT</summary>
               <form class="angle-form" data-action="tilt-center">
                 <label for="tilt-center">Centre servo réel (45° à 135°)</label>
@@ -141,6 +188,11 @@
           </div>
           <p class="feedback" id="feedback" role="status">Connexion à la station…</p>
         </section>
+        <details id="pan-debug" class="card pan-debug">
+          <summary>Console de diagnostic PAN</summary>
+          <p class="quiet" id="pan-gyro-status"></p>
+          <pre id="pan-debug-log" tabindex="0" aria-label="Journal PAN"></pre>
+        </details>
       </aside>
     </div>
   </main>

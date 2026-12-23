@@ -1,4 +1,6 @@
 __main__.py
+camera_remote.py
+settings.py
 control.py
 vision.py
 tracking.py

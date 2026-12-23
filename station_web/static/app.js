@@ -7,6 +7,7 @@ const number = new Intl.NumberFormat("fr-FR", {maximumFractionDigits: 1});
 const volts = new Intl.NumberFormat("fr-FR", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const forms = [...document.querySelectorAll("[data-action]")];
 const motionForm = byId("motion-settings");
+const cameraSettingsForm = byId("camera-settings");
 const motionFields = ["pan_speed", "tilt_speed"];
 const maxBatch = 3;
 const maxPending = 12;
@@ -20,6 +21,13 @@ let feedbackError = null;
 let visionReady = false;
 let shownMotionSettings = null;
 let savingMotion = false;
+let savingPerformance = false;
+let performanceError = null;
+let cameraPress = null;
+let cameraError = null;
+let shownFocusLead = null;
+let savingCameraSettings = false;
+const photoRadii = [...document.querySelectorAll(".photo-radius input")];
 
 function angle(value) {
   if (value === null) return "—";
@@ -39,14 +47,56 @@ function render() {
   byId("mode").hidden = state?.mode !== "simulation";
   const vision = state?.vision;
   byId("vision-status").textContent = vision?.status ?? "Vision indisponible";
+  const performanceAvailable = typeof vision?.settings.performance_mode === "boolean";
+  const performance = vision?.settings.performance_mode === true;
+  const performanceToggle = byId("performance-mode");
+  performanceToggle.disabled = !performanceAvailable || savingPerformance;
+  for (const input of photoRadii) input.disabled = typeof vision?.settings?.[input.name] !== "number";
+  byId("vision-settings").elements.photo_series_interval.disabled = typeof vision?.settings?.photo_series_interval !== "number";
+  if (!savingPerformance) performanceToggle.checked = performance;
+  byId("performance-feedback").textContent = performanceError ?? (performance
+    ? (vision?.enabled ? "Retour vidéo coupé. Acquisition et YOLO continuent." : "Retour vidéo coupé.")
+    : (vision && !performanceAvailable ? "Disponible après le prochain démarrage." : ""));
+  const stream = byId("video-stream");
+  const showVideo = Boolean(vision?.enabled && !performance);
+  byId("video-viewfinder").hidden = !showVideo;
+  if (showVideo && !stream.hasAttribute("src")) stream.src = "/video";
+  if (!showVideo && stream.hasAttribute("src")) stream.removeAttribute("src");
   const target = vision?.target;
   byId("vision-target").textContent = target
     ? `${target.class_name} · ${Math.round(target.confidence * 100)} %`
     : "Aucune cible";
   byId("vision-error").textContent = target
-    ? `Erreur x ${number.format(target.error_x)} · y ${number.format(target.error_y)}`
+    ? (target.center_radius == null ? `Erreur x ${number.format(target.error_x)} · y ${number.format(target.error_y)}`
+      : `Distance au centre ${number.format(target.center_radius)} % du rayon maximal`)
     : "Erreur de centrage —";
   byId("capture-status").textContent = vision?.capture?.status ?? "En attente d’une cible centrée";
+  const capture = vision?.capture;
+  const captureProgress = byId("capture-progress");
+  const remaining = capture?.remaining;
+  const wait = capture?.series_wait_seconds;
+  captureProgress.hidden = state?.control_mode !== "automatic" || (!capture?.series_active && !(wait > 0));
+  captureProgress.textContent = remaining > 0
+    ? `${remaining} photo${remaining > 1 ? "s" : ""} à prendre`
+    : `0 photo restante · prochaine série dans ${Math.ceil(wait ?? 0)} s`;
+  const camera = state?.camera_remote;
+  const focusLead = camera?.focus_lead_ms;
+  cameraSettingsForm.elements.focus_lead_ms.disabled = typeof focusLead !== "number" || savingCameraSettings;
+  cameraSettingsForm.querySelector("button").disabled = cameraSettingsForm.elements.focus_lead_ms.disabled;
+  if (typeof focusLead === "number" && shownFocusLead !== focusLead) {
+    cameraSettingsForm.elements.focus_lead_ms.value = focusLead;
+    shownFocusLead = focusLead;
+  }
+  for (const id of ["focus-camera", "take-photo"]) {
+    const button = byId(id);
+    const heldHere = cameraPress?.button === button && cameraPress.down;
+    button.disabled = !camera?.available || (!heldHere && Boolean(camera.busy || cameraPress));
+  }
+  const cameraStatus = byId("camera-remote-status");
+  const cameraMessage = cameraError ?? camera?.status ?? (connected
+    ? "Redémarrer la station pour charger la télécommande."
+    : "Connexion à la station indisponible.");
+  if (cameraStatus.textContent !== cameraMessage) cameraStatus.textContent = cameraMessage;
   for (const radio of document.querySelectorAll('[name="control-mode"]')) {
     radio.checked = radio.value === (state?.control_mode ?? "manual");
     radio.disabled = !connected || Boolean(active);
@@ -101,7 +151,8 @@ function render() {
   byId("reset").disabled = locked;
   byId("emergency-stop").disabled = !connected || Boolean(state?.fault);
   for (const form of forms) {
-    const disabled = locked || (form.dataset.axis === "pan" && state.pan === null);
+    const disabled = locked || (form.dataset.axis === "pan" && state.pan === null)
+      || (form.dataset.action === "reference-tilt" && state.tilt === null);
     form.querySelector("input").disabled = disabled;
     form.querySelector("button").disabled = disabled;
   }
@@ -130,12 +181,53 @@ function initializeVision(vision) {
   for (const input of document.querySelectorAll('[name="class"]')) input.checked = selected.has(input.value);
   const form = byId("vision-settings");
   for (const name of ["confidence", "priority", "yolo_fps", "image_size", "smooth", "switch_margin",
-    "field_of_view", "crop_percent", "photo_count", "photo_interval"]) {
+    "field_of_view", "crop_percent", "photo_interval"]) {
     form.elements[name].value = settings[name];
   }
+  form.elements.photo_count.value = Math.min(settings.photo_count, 3);
+  form.elements.photo_series_interval.value = settings.photo_series_interval ?? 15;
+  for (const input of photoRadii) {
+    if (typeof settings[input.name] === "number") input.value = settings[input.name];
+    updatePhotoRadiusLabel(input);
+  }
   form.elements.moving_only.checked = settings.moving_only;
+  for (const name of ["show_photo_circle", "show_person_box"]) {
+    form.elements[name].checked = settings[name] !== false;
+    form.elements[name].disabled = typeof settings[name] !== "boolean";
+  }
   visionReady = true;
 }
+
+function updatePhotoRadiusLabel(input) {
+  byId(`${input.id}-value`).value = `${input.value} %`;
+}
+
+for (const input of photoRadii) {
+  input.addEventListener("input", () => updatePhotoRadiusLabel(input));
+}
+byId("performance-mode").addEventListener("change", async (event) => {
+  const enabled = event.currentTarget.checked;
+  savingPerformance = true;
+  performanceError = null;
+  render();
+  try {
+    const response = await fetch("/api/performance-mode", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({enabled}),
+      signal: AbortSignal.timeout(3000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    requestVersion += 1;
+    if (state) state = {...state, vision: result.vision};
+  } catch (error) {
+    performanceError = error.message || "Mode performance indisponible.";
+  } finally {
+    savingPerformance = false;
+    render();
+  }
+});
 
 async function poll() {
   if (active || pollPending) return;
@@ -188,6 +280,110 @@ async function command(action, payload, batch = []) {
     drainMoves();
   }
 }
+
+async function sendCameraCommand(action, payload, keepalive = false) {
+  const response = await fetch(`/api/${action}`, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload),
+    keepalive,
+    signal: AbortSignal.timeout(2000),
+  });
+  const result = await response.json();
+  if (!result.camera_remote) throw new Error(result.error);
+  requestVersion += 1;
+  if (state) state.camera_remote = result.camera_remote;
+  return response.ok;
+}
+
+async function finishCameraPress(press) {
+  try {
+    await sendCameraCommand("camera-hold", {token: press.token, event: "release"}, true);
+  } catch {
+    cameraError = "Relâchement non confirmé. Libération automatique en cours.";
+  } finally {
+    if (cameraPress === press) cameraPress = null;
+    render();
+  }
+}
+
+function releaseCamera(source = null) {
+  const press = cameraPress;
+  if (!press?.down || (source !== null && source !== press.source)) return;
+  press.down = false;
+  clearInterval(press.timer);
+  if (press.confirmed) void finishCameraPress(press);
+  render();
+}
+
+async function keepCameraPress(press) {
+  if (!press.down || press.refreshing) return;
+  press.refreshing = true;
+  try {
+    if (!await sendCameraCommand("camera-hold", {token: press.token, event: "keep"})) {
+      releaseCamera(press.source);
+    }
+  } catch {
+    cameraError = "Maintien interrompu. Libération automatique en cours.";
+    releaseCamera(press.source);
+  } finally {
+    press.refreshing = false;
+    render();
+  }
+}
+
+async function startCameraPress(button, action, source, down = true) {
+  if (button.disabled || cameraPress) return;
+  const press = {button, source, down, token: crypto.randomUUID(), confirmed: false};
+  cameraPress = press;
+  cameraError = null;
+  render();
+  try {
+    press.confirmed = await sendCameraCommand(action, down ? {token: press.token} : {});
+    if (!press.confirmed || !down) {
+      cameraPress = null;
+    } else if (press.down) {
+      press.timer = window.setInterval(() => keepCameraPress(press), 650);
+    } else {
+      await finishCameraPress(press);
+    }
+  } catch (error) {
+    cameraError = error.message || "La télécommande n’a pas répondu.";
+    await finishCameraPress(press);
+  } finally {
+    render();
+  }
+}
+
+for (const [id, action] of [["focus-camera", "focus"], ["take-photo", "photo"]]) {
+  const button = byId(id);
+  button.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0 || cameraPress) return;
+    button.setPointerCapture(event.pointerId);
+    void startCameraPress(button, action, event.pointerId);
+  });
+  for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    button.addEventListener(event, (pointer) => releaseCamera(pointer.pointerId));
+  }
+  button.addEventListener("keydown", (event) => {
+    if (event.key !== " " && event.key !== "Enter") return;
+    event.preventDefault();
+    if (!event.repeat) void startCameraPress(button, action, event.code);
+  });
+  button.addEventListener("keyup", (event) => {
+    if (event.key !== " " && event.key !== "Enter") return;
+    event.preventDefault();
+    releaseCamera(event.code);
+  });
+  button.addEventListener("click", (event) => {
+    if (event.detail === 0) void startCameraPress(button, action, "click", false);
+  });
+}
+window.addEventListener("blur", () => releaseCamera());
+window.addEventListener("pagehide", () => releaseCamera());
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) releaseCamera();
+});
 
 function drainMoves() {
   if (!state || state.fault || state.busy || active) return;
@@ -317,6 +513,15 @@ byId("vision-settings").addEventListener("submit", async (event) => {
     photo_count: form.elements.photo_count.valueAsNumber,
     photo_interval: form.elements.photo_interval.valueAsNumber,
     moving_only: form.elements.moving_only.checked};
+  for (const input of photoRadii) {
+    if (!input.disabled) payload[input.name] = input.valueAsNumber;
+  }
+  if (!form.elements.photo_series_interval.disabled) {
+    payload.photo_series_interval = form.elements.photo_series_interval.valueAsNumber;
+  }
+  for (const name of ["show_photo_circle", "show_person_box"]) {
+    if (!form.elements[name].disabled) payload[name] = form.elements[name].checked;
+  }
   try {
     const response = await fetch("/api/vision-settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
     const result = await response.json();
@@ -328,6 +533,32 @@ byId("vision-settings").addEventListener("submit", async (event) => {
   } catch (error) {
     feedback.textContent = error.message;
     feedback.dataset.alert = "true";
+  }
+});
+cameraSettingsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const payload = {focus_lead_ms: cameraSettingsForm.elements.focus_lead_ms.valueAsNumber};
+  const feedback = byId("camera-settings-feedback");
+  savingCameraSettings = true;
+  render();
+  try {
+    const response = await fetch("/api/camera-settings", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error ?? "Réglage refusé.");
+    requestVersion += 1;
+    if (state) state = {...state, camera_remote: result.camera_remote};
+    feedback.textContent = "Délai enregistré.";
+    feedback.dataset.alert = "false";
+  } catch (error) {
+    feedback.textContent = error.message;
+    feedback.dataset.alert = "true";
+  } finally {
+    savingCameraSettings = false;
+    render();
   }
 });
 motionForm.addEventListener("submit", async (event) => {
@@ -354,5 +585,33 @@ motionForm.addEventListener("submit", async (event) => {
     render();
   }
 });
+const panDebug = byId("pan-debug");
+let panDebugPending = false;
+
+async function pollPanDebug() {
+  if (!panDebug.open || panDebugPending) return;
+  panDebugPending = true;
+  const status = byId("pan-gyro-status");
+  try {
+    const response = await fetch("/api/pan-debug", {signal: AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    status.textContent = data.gyro;
+    const log = byId("pan-debug-log");
+    const lines = data.lines.join("\n") || "En attente des premières mesures PAN.";
+    if (log.textContent !== lines) {
+      const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 16;
+      log.textContent = lines;
+      if (follow) log.scrollTop = log.scrollHeight;
+    }
+  } catch {
+    status.textContent = "Diagnostic PAN momentanément indisponible.";
+  } finally {
+    panDebugPending = false;
+  }
+}
+
+panDebug.addEventListener("toggle", pollPanDebug);
+window.setInterval(pollPanDebug, 1500);
 poll();
 window.setInterval(poll, 1500);
